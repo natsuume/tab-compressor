@@ -227,6 +227,40 @@ describe('stepTabLoudness', () => {
     expect(state.catchUpDirection).toBeNull();
   });
 
+  it('保留の秒数が 3 秒に届く直前に元の音量へ戻ったら、速い平均が戻りきる前に 3 秒に届いても追従モードに入らない', () => {
+    let state = settledState(-20);
+    // 2.9 秒間 20 dB 静かになる (保留は差が開いた約 0.35 秒後から数えるので、戻った時点では 3 秒に届かない)
+    for (let tick = 0; tick < 87; tick += 1) {
+      state = stepTabLoudness(state, { inputDb: -40, balanceLevelDb: -40, dtSec: TICK_SEC });
+    }
+    expect(state.dropPendingSec).toBeGreaterThan(0);
+    expect(state.dropPendingSec).toBeLessThan(MIXER_CONFIG.catchUpDropHoldSec);
+    // 元の音量に戻る。速い平均が戻りきるまでの間に保留の秒数は 3 秒に届くが、ブロックの音量は戻っている
+    for (let tick = 0; tick < 60; tick += 1) {
+      state = stepTabLoudness(state, { inputDb: -20, balanceLevelDb: -20, dtSec: TICK_SEC });
+      expect(state.catchUpDirection).not.toBe('falling');
+      expect(state.loudnessDb ?? Number.NaN).toBeGreaterThan(-22);
+    }
+    expect(state.dropPendingSec).toBe(0);
+    expect(state.catchUpDirection).toBeNull();
+  });
+
+  it('保留の秒数が 3 秒に届いても、そのブロックの音量が戻っていれば追従モードに入らず、小さいブロックが来たら入る', () => {
+    // 保留の秒数が 3 秒の直前で、速い平均はまだ 10 dB 下にある状態
+    const pending = settledState(-20, {
+      fastLoudnessDb: -30,
+      fastInputLoudnessDb: -30,
+      dropPendingSec: MIXER_CONFIG.catchUpDropHoldSec - TICK_SEC / 2,
+    });
+    const recovered = stepTabLoudness(pending, { inputDb: -20, balanceLevelDb: -20, dtSec: TICK_SEC });
+    expect(recovered.catchUpDirection).toBeNull();
+    expect(recovered.dropPendingSec).toBeGreaterThan(0);
+    expect(recovered.loudnessDb).toBe(-20);
+    const quiet = stepTabLoudness(pending, { inputDb: -30, balanceLevelDb: -30, dtSec: TICK_SEC });
+    expect(quiet.catchUpDirection).toBe('falling');
+    expect(quiet.dropPendingSec).toBe(0);
+  });
+
   it('追従モード中に差の符号が追従の向きと逆になったら、追従モードを終える', () => {
     // rising の追従で、遅い平均が速い平均を追い越した状態
     const state = settledState(-19.8, { fastLoudnessDb: -20, catchUpDirection: 'rising' });

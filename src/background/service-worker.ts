@@ -228,28 +228,39 @@ const recordTabTitle = async (tabId: number): Promise<void> => {
   }
 };
 
-// コンプレッサーを OFF から ON に切り替えたタブの現在の URL を、別ページへの移動の判定
+// コンプレッサーを OFF から ON に切り替えるタブの現在の URL を、別ページへの移動の判定
 // (handleEnabledTabNavigation) で比べる元として記録する。ON にした直後のタブでも、最初のナビゲーションで
 // 比べる URL があるようにするため。ON のままのタブ (popup を開き直した・キャプチャを再取得した) では
 // 記録し直さない。ロック待ちのナビゲーションより先に新しい URL を記録すると、そのナビゲーションが
 // 自分の URL と比べることになり、別ページへの移動を見逃すため。ON の間の記録はナビゲーションの処理が更新する。
+// 同じ理由で、URL は ON への切り替え (attachOrToggleGraph) の前に readTabPageUrl で取得しておき、
+// 切り替えが成功した後に recordTabPageUrl で記録する。切り替えの間に確定したナビゲーションはロックを待つので、
+// 切り替えの後に取得すると移動先の URL を記録してしまう。
 // webNavigation.getFrame は popup が閉じている (activeTab が無い) ときも URL を返す。
-// URL を取得できなかったときは、前に ON だった期間の記録を削除する。古い記録が残ると、同じページでの
-// ナビゲーションを別ページへの移動と判定してしまうため (記録が無い間はリセットしない)。
-// 記録・削除に失敗しても ON への切り替えは止めず、ログだけ出す。
-const recordTabPageUrl = async (tabId: number): Promise<void> => {
+
+// タブの表示中のページの URL を返す。取得できなければ (フレームが無い・失敗した) null。
+const readTabPageUrl = async (tabId: number): Promise<string | null> => {
   try {
     const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 });
-    if (frame === null) {
+    return frame?.url ?? null;
+  } catch (err) {
+    console.warn('[tab-compressor] tab page url read failed', err);
+    return null;
+  }
+};
+
+// readTabPageUrl で取得した URL を記録する。null (取得できなかった) なら、前に ON だった期間の記録を
+// 削除する。古い記録が残ると、同じページでのナビゲーションを別ページへの移動と判定してしまうため
+// (記録が無い間はリセットしない)。記録・削除に失敗しても ON への切り替えは止めず、ログだけ出す。
+const recordTabPageUrl = async (tabId: number, url: string | null): Promise<void> => {
+  try {
+    if (url === null) {
       await removeTabPageUrl(tabId);
     } else {
-      await saveTabPageUrl(tabId, frame.url);
+      await saveTabPageUrl(tabId, url);
     }
   } catch (err) {
     console.warn('[tab-compressor] tab page url record failed', err);
-    await removeTabPageUrl(tabId).catch((removeErr: unknown) => {
-      console.warn('[tab-compressor] stale tab page url remove failed', removeErr);
-    });
   }
 };
 
@@ -291,9 +302,10 @@ const applyAutoEnableIfUntouched = async (
 ): Promise<boolean> => {
   const autoEnabledState = await loadAutoEnableStateForUntouchedTab(tabId, prev);
   if (autoEnabledState === null) return false;
+  const pageUrl = await readTabPageUrl(tabId);
   await attachOrToggleGraph(tabId, autoEnabledState.params, true);
   await saveTabState(tabId, autoEnabledState);
-  await recordTabPageUrl(tabId);
+  await recordTabPageUrl(tabId, pageUrl);
   return true;
 };
 
@@ -517,6 +529,8 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
             const prev = await loadTabState(raw.tabId);
             const params =
               prev?.enabled === true ? normalizeCompressorParams(prev.params) : raw.params;
+            const turningOn = prev?.enabled !== true;
+            const pageUrl = turningOn ? await readTabPageUrl(raw.tabId) : null;
             await attachOrToggleGraph(raw.tabId, params, true);
             const next: TabState = {
               enabled: true,
@@ -526,7 +540,7 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
             await saveTabState(raw.tabId, next);
             clearAutoOffBadge(raw.tabId);
             await unmarkTabManuallyDisabled(raw.tabId);
-            if (prev?.enabled !== true) await recordTabPageUrl(raw.tabId);
+            if (turningOn) await recordTabPageUrl(raw.tabId, pageUrl);
             return { ok: true };
           }
           case 'DISABLE_TAB': {
