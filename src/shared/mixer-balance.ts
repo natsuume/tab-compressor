@@ -29,8 +29,9 @@ import { clampDb, meanSquareToDb } from './level-math';
 // 追従の向きのブロックにだけ速く反応する整流になり、ばらつきの上側 (または下側) に偏るため。
 // 速い平均が追従の向きと逆になったら (大きくなる向きの追従中に静かな区間が来たときなど) 追従モードを終え、
 // 通常の判定 (小さくなる向きなら保留) に戻る。保留を経ずに遅い平均が下がることはない。
-// 音が出ているとみなす時間 (soundingHoldSec) を超えて無音が続いたら、追従モードと保留をやめる。
-// 一時停止の前の状態を、再開した後に持ち越さないため。
+// 音が出ているとみなす時間 (soundingHoldSec) を超えて無音が続いたら、追従モードと保留をやめ、速い平均と
+// 直近の音量を遅い平均の値に戻す。一時停止の前の状態を、再開した後に持ち越さないため。大きい場面で
+// 一時停止したときに速い平均を残すと、元の音量で再開しても大きくなる向きの追従モードに入ってしまう。
 
 // ミキサーの制御パラメータ。
 export type MixerConfig = {
@@ -131,8 +132,9 @@ export type TabLoudnessMeasurement = {
 // どの場合も elapsedSec に dtSec を足す。そのうえで上から順に判定する。
 // 1. 足した後の elapsedSec が config.warmupSec 未満なら、それ以外のフィールドは据え置く
 // 2. inputDb が config.gateDb 未満なら、silentSec に dtSec を足す。足した後の silentSec が
-//    config.soundingHoldSec を超えたら catchUpDirection を null、dropPendingSec を 0 に戻す。
-//    それ以外のフィールドは据え置く
+//    config.soundingHoldSec を超えたら catchUpDirection を null、dropPendingSec を 0 に戻し、
+//    fastLoudnessDb と recentLoudnessDb を loudnessDb、fastInputLoudnessDb と recentInputLoudnessDb を
+//    inputLoudnessDb の値にする。それ以外のフィールドは据え置く
 // 3. balanceLevelDb が null なら、それ以外のフィールドは据え置く
 // 4. それ以外は次の順に更新し、silentSec を 0 に戻す
 //    a. 2 つの速い平均を config.fastLoudnessTimeConstantSec で、2 つの直近の音量を
@@ -155,7 +157,17 @@ export const stepTabLoudness = (
   if (inputDb < config.gateDb) {
     const silentSec = state.silentSec + dtSec;
     if (silentSec > config.soundingHoldSec) {
-      return { ...state, silentSec, elapsedSec, catchUpDirection: null, dropPendingSec: 0 };
+      return {
+        ...state,
+        silentSec,
+        elapsedSec,
+        catchUpDirection: null,
+        dropPendingSec: 0,
+        fastLoudnessDb: state.loudnessDb,
+        fastInputLoudnessDb: state.inputLoudnessDb,
+        recentLoudnessDb: state.loudnessDb,
+        recentInputLoudnessDb: state.inputLoudnessDb,
+      };
     }
     return { ...state, silentSec, elapsedSec };
   }

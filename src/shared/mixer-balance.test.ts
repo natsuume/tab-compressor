@@ -107,17 +107,54 @@ describe('stepTabLoudness', () => {
     expect(next.silentSec).toBeCloseTo(1.1);
   });
 
-  it('無音が保持時間 (3 秒) を超えたら、追従モードと保留をやめる (平均は据え置く)', () => {
-    const rising = settledState(-24, { fastLoudnessDb: -18, catchUpDirection: 'rising', silentSec: 2.95 });
+  it('無音が保持時間 (3 秒) を超えたら、追従モードと保留をやめ、速い平均と直近の音量を遅い平均の値に戻す (遅い平均は据え置く)', () => {
+    const rising = settledState(-24, {
+      fastLoudnessDb: -18,
+      fastInputLoudnessDb: -14,
+      recentLoudnessDb: -17,
+      recentInputLoudnessDb: -13,
+      catchUpDirection: 'rising',
+      silentSec: 2.95,
+    });
     const afterRising = stepTabLoudness(rising, { inputDb: -60, balanceLevelDb: -70, dtSec: 0.1 });
     expect(afterRising.catchUpDirection).toBeNull();
     expect(afterRising.loudnessDb).toBe(-24);
-    expect(afterRising.fastLoudnessDb).toBe(-18);
+    expect(afterRising.inputLoudnessDb).toBe(INPUT_DB);
+    expect(afterRising.fastLoudnessDb).toBe(-24);
+    expect(afterRising.fastInputLoudnessDb).toBe(INPUT_DB);
+    expect(afterRising.recentLoudnessDb).toBe(-24);
+    expect(afterRising.recentInputLoudnessDb).toBe(INPUT_DB);
 
     const holding = settledState(-20, { fastLoudnessDb: -27, dropPendingSec: 2, silentSec: 2.95 });
     const afterHolding = stepTabLoudness(holding, { inputDb: -60, balanceLevelDb: -70, dtSec: 0.1 });
     expect(afterHolding.dropPendingSec).toBe(0);
     expect(afterHolding.loudnessDb).toBe(-20);
+    expect(afterHolding.fastLoudnessDb).toBe(-20);
+  });
+
+  it('大きい場面で一時停止してから元の音量で再開しても、追従モードに入らず、遅い平均は元の音量のまま', () => {
+    let state = settledState(-20);
+    // 0.3 秒間 20 dB 大きくなる (大きくなる向きの追従モードに入り、速い平均が遅い平均より 5 dB を超えて上にある)
+    for (let tick = 0; tick < 9; tick += 1) {
+      state = stepTabLoudness(state, { inputDb: 0, balanceLevelDb: 0, dtSec: TICK_SEC });
+    }
+    expect(state.catchUpDirection).toBe('rising');
+    const loudnessAtPause = state.loudnessDb ?? Number.NaN;
+    expect((state.fastLoudnessDb ?? Number.NaN) - loudnessAtPause).toBeGreaterThan(5);
+    // 4 秒間一時停止する (入力がゲート未満)
+    for (let tick = 0; tick < 120; tick += 1) {
+      state = stepTabLoudness(state, { inputDb: -80, balanceLevelDb: -90, dtSec: TICK_SEC });
+    }
+    // 一時停止の前の遅い平均と同じ音量で再開する
+    for (let tick = 0; tick < 60; tick += 1) {
+      state = stepTabLoudness(state, {
+        inputDb: loudnessAtPause,
+        balanceLevelDb: loudnessAtPause,
+        dtSec: TICK_SEC,
+      });
+      expect(state.catchUpDirection).toBeNull();
+      expect(state.loudnessDb ?? Number.NaN).toBeLessThan(loudnessAtPause + 0.5);
+    }
   });
 
   it('バランス基準の音量が計測できない (null) ブロックでは、2 つの平均・追従モード・無音の経過秒を据え置く', () => {
