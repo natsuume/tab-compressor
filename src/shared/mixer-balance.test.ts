@@ -34,6 +34,8 @@ const settledState = (
   fastLoudnessDb: loudnessDb,
   inputLoudnessDb: INPUT_DB,
   fastInputLoudnessDb: INPUT_DB,
+  recentLoudnessDb: loudnessDb,
+  recentInputLoudnessDb: INPUT_DB,
   catchUpDirection: null,
   dropPendingSec: 0,
   silentSec: 0,
@@ -245,20 +247,39 @@ describe('stepTabLoudness', () => {
     expect(state.catchUpDirection).toBeNull();
   });
 
-  it('保留の秒数が 3 秒に届いても、そのブロックの音量が戻っていれば追従モードに入らず、小さいブロックが来たら入る', () => {
+  it('保留の秒数が 3 秒に届いても、直近の音量が戻っていれば追従モードに入らず、直近の音量も小さければ入る', () => {
     // 保留の秒数が 3 秒の直前で、速い平均はまだ 10 dB 下にある状態
-    const pending = settledState(-20, {
+    const pendingOverrides = {
       fastLoudnessDb: -30,
       fastInputLoudnessDb: -30,
       dropPendingSec: MIXER_CONFIG.catchUpDropHoldSec - TICK_SEC / 2,
-    });
-    const recovered = stepTabLoudness(pending, { inputDb: -20, balanceLevelDb: -20, dtSec: TICK_SEC });
+    };
+    const recoveredState = settledState(-20, { ...pendingOverrides, recentLoudnessDb: -20, recentInputLoudnessDb: -20 });
+    const recovered = stepTabLoudness(recoveredState, { inputDb: -20, balanceLevelDb: -20, dtSec: TICK_SEC });
     expect(recovered.catchUpDirection).toBeNull();
     expect(recovered.dropPendingSec).toBeGreaterThan(0);
     expect(recovered.loudnessDb).toBe(-20);
-    const quiet = stepTabLoudness(pending, { inputDb: -30, balanceLevelDb: -30, dtSec: TICK_SEC });
+    const quietState = settledState(-20, { ...pendingOverrides, recentLoudnessDb: -30, recentInputLoudnessDb: -30 });
+    const quiet = stepTabLoudness(quietState, { inputDb: -30, balanceLevelDb: -30, dtSec: TICK_SEC });
     expect(quiet.catchUpDirection).toBe('falling');
     expect(quiet.dropPendingSec).toBe(0);
+  });
+
+  it('保留の秒数が 3 秒に届く直前に戻った音量がブロックごとに揺らいでいても、小さいブロック 1 つでは追従モードに入らない', () => {
+    let state = settledState(-20);
+    // 2.9 秒間 20 dB 静かになる
+    for (let tick = 0; tick < 87; tick += 1) {
+      state = stepTabLoudness(state, { inputDb: -40, balanceLevelDb: -40, dtSec: TICK_SEC });
+    }
+    // 元の音量に戻るが、ブロックの音量は 1 tick おきに +6 dB と -8 dB に揺らぐ (-8 dB のブロックは、
+    // 遅い平均より開始の閾値 (5 dB) を超えて小さい)
+    for (let tick = 0; tick < 60; tick += 1) {
+      const levelDb = tick % 2 === 0 ? -14 : -28;
+      state = stepTabLoudness(state, { inputDb: levelDb, balanceLevelDb: levelDb, dtSec: TICK_SEC });
+      expect(state.catchUpDirection).not.toBe('falling');
+      expect(state.loudnessDb ?? Number.NaN).toBeGreaterThan(-22);
+    }
+    expect(state.dropPendingSec).toBe(0);
   });
 
   it('追従モード中に差の符号が追従の向きと逆になったら、追従モードを終える', () => {
