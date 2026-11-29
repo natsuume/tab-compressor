@@ -368,6 +368,29 @@ const demoteToOffAndCleanup = async (tabId: number): Promise<void> => {
   if (prev !== undefined && prev.enabled) {
     await saveTabState(tabId, { ...prev, enabled: false });
     showAutoOffBadge(tabId);
+    await resetMixerOffsetIfPageChanged(tabId);
+  }
+};
+
+// 自動 OFF への降格は、別オリジンへの移動でキャプチャを失ったときに起きることが多い。その移動の
+// webNavigation のイベントが降格より後に処理されると、タブが OFF なので handleEnabledTabNavigation は
+// リセットを判定しない。そこで降格時にも、記録した URL と現在の URL を比べ、ミキサー設定の
+// resetOnPageChange が ON で別ページへの移動なら、storage の手動オフセットを 0 dB にする
+// (グラフは破棄済みなので Offscreen には送らない。次に ON にしたときの SET_STREAM が 0 dB で始まる)。
+// 移動のイベントが先に処理された場合は記録が新しい URL になっているので、ここでは何もしない。
+// 降格の後片付けを止めないよう、失敗はログだけ出す。
+const resetMixerOffsetIfPageChanged = async (tabId: number): Promise<void> => {
+  try {
+    const settings = await loadMixerSettings();
+    if (!settings.resetOnPageChange) return;
+    const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 });
+    if (frame === null) return;
+    const previousUrl = await loadTabPageUrl(tabId);
+    if (!isPageChange({ previousUrl, nextUrl: frame.url })) return;
+    await saveMixerOffsetDb(tabId, 0);
+    await saveTabPageUrl(tabId, frame.url);
+  } catch (err) {
+    console.warn('[tab-compressor] mixer offset reset on auto-off failed', err);
   }
 };
 
@@ -638,9 +661,10 @@ const handleEnabledTabNavigation = async (tabId: number, url: string): Promise<v
 // pushState によるページ内遷移の onHistoryStateUpdated) を受け取る。全タブのナビゲーションで SW が
 // 起きるため、それ以外のフレームのイベントは storage を読まずに捨て、コンプレッサー OFF のタブは
 // TabState の読み込み 1 回で終える。
-// 最上位フレームかを frameId === 0 ではなく frameType と documentLifecycle で判定する。プリレンダリング済み
-// ページの有効化と bfcache からの復元でも onCommitted が発火するが、そのときの frameId は 0 とは限らない。
-// 一方でプリレンダリング中 (documentLifecycle が prerender) のイベントは、まだ表示されていないので除く。
+// 最上位フレームかは、Chrome の開発者ブログ (Extending API to support Instant Navigation) が勧める
+// frameType と documentLifecycle で判定する。プリレンダリング済みページの有効化と bfcache からの復元でも
+// documentLifecycle が active の onCommitted が発火するので、この判定で検知できる。プリレンダリング中
+// (documentLifecycle が prerender) のイベントは、まだ表示されていないので除く。
 const handleMainFrameNavigation = (
   details: chrome.webNavigation.WebNavigationTransitionCallbackDetails,
 ): void => {
