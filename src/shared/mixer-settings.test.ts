@@ -17,6 +17,7 @@ describe('normalizeMixerSettings', () => {
   it('autoBalance が true ならそのまま保持する', () => {
     expect(normalizeMixerSettings({ autoBalance: true })).toEqual({
       autoBalance: true,
+      resetOnPageChange: false,
       updatedAt: 0,
     });
   });
@@ -24,12 +25,27 @@ describe('normalizeMixerSettings', () => {
   it('autoBalance が boolean 以外なら false (既定値) にする', () => {
     expect(normalizeMixerSettings({ autoBalance: 'yes' })).toEqual({
       autoBalance: false,
+      resetOnPageChange: false,
       updatedAt: 0,
     });
   });
 
   it('autoBalance が欠けていれば false (既定値) にする', () => {
-    expect(normalizeMixerSettings({})).toEqual({ autoBalance: false, updatedAt: 0 });
+    expect(normalizeMixerSettings({})).toEqual({
+      autoBalance: false,
+      resetOnPageChange: false,
+      updatedAt: 0,
+    });
+  });
+
+  it('resetOnPageChange が true ならそのまま保持する', () => {
+    expect(normalizeMixerSettings({ resetOnPageChange: true }).resetOnPageChange).toBe(true);
+  });
+
+  it('resetOnPageChange が欠けている、または boolean 以外なら false (既定値) にする', () => {
+    expect(normalizeMixerSettings({ autoBalance: true }).resetOnPageChange).toBe(false);
+    expect(normalizeMixerSettings({ resetOnPageChange: 'yes' }).resetOnPageChange).toBe(false);
+    expect(normalizeMixerSettings({ resetOnPageChange: 1 }).resetOnPageChange).toBe(false);
   });
 
   it('updatedAt が 0 以上の有限の数値ならそのまま保持する', () => {
@@ -51,20 +67,20 @@ describe('normalizeMixerSettings', () => {
 });
 
 describe('pickNewerMixerSettings', () => {
-  const current: MixerSettings = { autoBalance: false, updatedAt: 200 };
+  const current: MixerSettings = { autoBalance: false, resetOnPageChange: false, updatedAt: 200 };
 
   it('届いた設定の方が新しければ、届いた設定を採る', () => {
-    const incoming: MixerSettings = { autoBalance: true, updatedAt: 300 };
+    const incoming: MixerSettings = { autoBalance: true, resetOnPageChange: false, updatedAt: 300 };
     expect(pickNewerMixerSettings(current, incoming)).toBe(incoming);
   });
 
   it('保存時刻が同じなら、届いた設定を採る', () => {
-    const incoming: MixerSettings = { autoBalance: true, updatedAt: 200 };
+    const incoming: MixerSettings = { autoBalance: true, resetOnPageChange: false, updatedAt: 200 };
     expect(pickNewerMixerSettings(current, incoming)).toBe(incoming);
   });
 
   it('届いた設定の方が古ければ無視して、手元の設定を保つ', () => {
-    const incoming: MixerSettings = { autoBalance: true, updatedAt: 100 };
+    const incoming: MixerSettings = { autoBalance: true, resetOnPageChange: false, updatedAt: 100 };
     expect(pickNewerMixerSettings(current, incoming)).toBe(current);
   });
 });
@@ -80,9 +96,10 @@ describe('nextMixerSettingsUpdatedAt', () => {
   });
 
   it('返した値で保存した設定は、保存済みの設定より新しいものとして採られる', () => {
-    const stored: MixerSettings = { autoBalance: false, updatedAt: 5_000 };
+    const stored: MixerSettings = { autoBalance: false, resetOnPageChange: false, updatedAt: 5_000 };
     const next: MixerSettings = {
       autoBalance: true,
+      resetOnPageChange: false,
       updatedAt: nextMixerSettingsUpdatedAt(stored.updatedAt, 1_000),
     };
     expect(pickNewerMixerSettings(stored, next)).toBe(next);

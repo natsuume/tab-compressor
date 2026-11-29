@@ -139,6 +139,15 @@ export const setTabMixerOffset = (tabId: number, offsetDb: number): boolean => {
   return true;
 };
 
+// タブが別ページへ移動したときに、ミキサーの状態を始め直す。グラフが無ければ false。
+// 手動オフセットを 0 dB に、自動補正を 0 dB に戻し、音量の計測状態を初期化する。新しいページで
+// 音が出るまでは、そのタブを中央値の計算から外す (isTabSounding が false になる)。
+// GainNode への反映は処理ループが毎 tick 行うため、ここでは状態の更新のみ行う。
+export const resetTabMixer = (tabId: number): boolean => {
+  // TODO(Phase B): 実装する
+  return entries.has(tabId);
+};
+
 export const removeTab = (tabId: number): void => {
   const entry = entries.get(tabId);
   if (entry === undefined) return;

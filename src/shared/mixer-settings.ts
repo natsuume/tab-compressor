@@ -1,23 +1,31 @@
 // 全タブ共通のミキサー設定。chrome.storage.local に保存し、ブラウザ再起動後も保持する。
 // autoBalance=true のとき、コンプレッサー ON で音が出ているタブの音量の中央値に、各タブの音量を
 // 自動で寄せる。false のときは各タブの手動オフセットだけを掛ける。
+// resetOnPageChange=true のとき、コンプレッサー ON のタブが別ページへ移動したら (再読み込みは除く)、
+// そのタブの手動オフセットを 0 dB に戻し、自動補正の音量の計測を始め直す。
 export type MixerSettings = {
   autoBalance: boolean;
+  resetOnPageChange: boolean;
   // 保存のたびに増える版数 (nextMixerSettingsUpdatedAt で決める)。同じ設定の値が複数の経路で
   // 届いたときに、新しい方を採るために使う
   updatedAt: number;
 };
 
+// 画面から設定を変えるときに渡す値。保存時刻 (updatedAt) は保存する側が付ける。
+export type MixerSettingsInput = Omit<MixerSettings, 'updatedAt'>;
+
 export const MIXER_SETTINGS_STORAGE_KEY = 'mixer_settings';
 
 export const DEFAULT_MIXER_SETTINGS: MixerSettings = {
   autoBalance: false,
+  resetOnPageChange: false,
   updatedAt: 0,
 };
 
 // storage から読んだ値を MixerSettings に整える。
 // - object でなければ DEFAULT_MIXER_SETTINGS を返す
-// - autoBalance が boolean でなければ DEFAULT_MIXER_SETTINGS.autoBalance を使う
+// - autoBalance・resetOnPageChange が boolean でなければ、DEFAULT_MIXER_SETTINGS の同じ項目の値を使う
+//   (resetOnPageChange が加わる前に保存された設定にはこの項目が無い)
 // - updatedAt が有限かつ 0 以上の number でなければ 0 を使う
 export const normalizeMixerSettings = (raw: unknown): MixerSettings => {
   if (typeof raw !== 'object' || raw === null) return DEFAULT_MIXER_SETTINGS;
@@ -26,6 +34,8 @@ export const normalizeMixerSettings = (raw: unknown): MixerSettings => {
   return {
     autoBalance:
       typeof autoBalance === 'boolean' ? autoBalance : DEFAULT_MIXER_SETTINGS.autoBalance,
+    // TODO(Phase B): 保存された値を読む
+    resetOnPageChange: DEFAULT_MIXER_SETTINGS.resetOnPageChange,
     updatedAt:
       typeof updatedAt === 'number' && Number.isFinite(updatedAt) && updatedAt >= 0
         ? updatedAt

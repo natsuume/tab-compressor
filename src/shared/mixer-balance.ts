@@ -10,10 +10,21 @@ import { clampDb, meanSquareToDb } from './level-math';
 // 揃える音量 (バランス基準の音量) には手動 Makeup を含めない。手動 Makeup は自動 Makeup と同じく
 // 基準に加算するオフセットなので、自動追従 ON でも「他のタブよりその dB だけ大きい・小さい」が残る。
 
+// タブの音量は 2 つの速さの指数移動平均で測る。中央値の計算に使うのは遅い平均で、普段は長い時定数で
+// 平均してコンテンツの細かな抑揚にゲインが揺れないようにする。速い平均と遅い平均の差が開いたときは
+// 音量そのものが変わった (動画の切り替え・広告・場面転換など) とみなし、遅い平均も速い時定数で
+// 追従させる (追従モード)。
+
 // ミキサーの制御パラメータ。
 export type MixerConfig = {
-  // タブごとの音量 (dB) の指数移動平均の時定数 (秒)
+  // 遅い平均 (中央値の計算に使うタブの音量) の時定数 (秒)
   loudnessTimeConstantSec: number;
+  // 速い平均の時定数 (秒)。追従モード中は遅い平均もこの時定数で更新する
+  fastLoudnessTimeConstantSec: number;
+  // 速い平均と遅い平均の差 (dB) がこれを超えたら追従モードを始める
+  catchUpEnterDb: number;
+  // 追従モード中に、速い平均と遅い平均の差 (dB) がこれ未満に戻ったら追従モードを終える
+  catchUpExitDb: number;
   // 入力の RMS (dBFS) がこれ未満のブロックは無音として扱い、音量の平均を更新しない
   gateDb: number;
   // 最後に音が出てからこの秒数までは「音が出ているタブ」として中央値の計算に含める
@@ -30,6 +41,9 @@ export type MixerConfig = {
 
 export const MIXER_CONFIG: MixerConfig = {
   loudnessTimeConstantSec: 5,
+  fastLoudnessTimeConstantSec: 0.5,
+  catchUpEnterDb: 5,
+  catchUpExitDb: 0.5,
   gateDb: -50,
   soundingHoldSec: 3,
   minAutoGainDb: -12,
@@ -39,8 +53,12 @@ export const MIXER_CONFIG: MixerConfig = {
 
 // タブ 1 つ分の音量の計測状態。
 export type TabLoudnessState = {
-  // バランス基準の音量 (dB) の指数移動平均。未計測なら null
+  // バランス基準の音量 (dB) の遅い平均。中央値の計算に使う。未計測なら null
   loudnessDb: number | null;
+  // バランス基準の音量 (dB) の速い平均。未計測なら null
+  fastLoudnessDb: number | null;
+  // 遅い平均を速い時定数で更新している間 (追従モード) は true
+  catchingUp: boolean;
   // 最後に入力がゲートを超えてからの経過秒
   silentSec: number;
   // 状態を初期化してからの経過秒 (warmupSec の判定に使う)
@@ -50,6 +68,8 @@ export type TabLoudnessState = {
 // 未計測のタブは、一度も音が出ていない (経過秒が無限大) ものとして扱う。
 export const INITIAL_TAB_LOUDNESS_STATE: TabLoudnessState = {
   loudnessDb: null,
+  fastLoudnessDb: null,
+  catchingUp: false,
   silentSec: Number.POSITIVE_INFINITY,
   elapsedSec: 0,
 };
@@ -65,12 +85,18 @@ export type TabLoudnessMeasurement = {
 
 // 計測値 1 ブロック分でタブの音量の状態を更新し、新しい状態オブジェクトを返す (引数は変更しない)。
 // どの場合も elapsedSec に dtSec を足す。そのうえで上から順に判定する。
-// 1. 足した後の elapsedSec が config.warmupSec 未満なら、loudnessDb と silentSec は据え置く
-// 2. inputDb が config.gateDb 未満なら、loudnessDb は据え置き、silentSec に dtSec を足す
-// 3. balanceLevelDb が null なら、loudnessDb と silentSec は据え置く
-// 4. それ以外は loudnessDb を
-//    updateExponentialAverage(loudnessDb, balanceLevelDb, dtSec, config.loudnessTimeConstantSec)
-//    で更新し、silentSec を 0 に戻す
+// 1. 足した後の elapsedSec が config.warmupSec 未満なら、それ以外のフィールドは据え置く
+// 2. inputDb が config.gateDb 未満なら、silentSec に dtSec を足し、それ以外のフィールドは据え置く
+// 3. balanceLevelDb が null なら、それ以外のフィールドは据え置く
+// 4. それ以外は次の順に更新し、silentSec を 0 に戻す
+//    a. fastLoudnessDb = updateExponentialAverage(
+//         fastLoudnessDb, balanceLevelDb, dtSec, config.fastLoudnessTimeConstantSec)
+//    b. 更新後の fastLoudnessDb と更新前の loudnessDb の差の絶対値で catchingUp を決める。
+//       loudnessDb が未計測 (null) なら false。catchingUp が true だった場合は差が
+//       config.catchUpExitDb 以上なら true、false だった場合は差が config.catchUpEnterDb を超えたら true
+//    c. loudnessDb = updateExponentialAverage(loudnessDb, balanceLevelDb, dtSec, 時定数)
+//       時定数は catchingUp が true なら config.fastLoudnessTimeConstantSec、
+//       false なら config.loudnessTimeConstantSec
 export const stepTabLoudness = (
   state: TabLoudnessState,
   measurement: TabLoudnessMeasurement,
@@ -86,7 +112,9 @@ export const stepTabLoudness = (
   if (measurement.balanceLevelDb === null) {
     return { ...state, elapsedSec };
   }
+  // TODO(Phase B): 速い平均と追従モードを実装する。いまは遅い平均だけを更新する
   return {
+    ...state,
     loudnessDb: updateExponentialAverage(
       state.loudnessDb,
       measurement.balanceLevelDb,

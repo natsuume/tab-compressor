@@ -3,19 +3,22 @@ import { STORAGE_KEY_PREFIX } from './constants';
 import {
   MIXER_OFFSET_RANGE,
   mixerOffsetStorageKey,
+  mixerPageUrlStorageKey,
   mixerTitleStorageKey,
   normalizeMixerOffsetDb,
 } from './tab-mixer';
 
-describe('mixerOffsetStorageKey / mixerTitleStorageKey', () => {
+describe('mixerOffsetStorageKey / mixerTitleStorageKey / mixerPageUrlStorageKey', () => {
   it('タブ ID ごとに mixer_ で始まるキーを返す', () => {
     expect(mixerOffsetStorageKey(5)).toBe('mixer_offset_5');
     expect(mixerTitleStorageKey(5)).toBe('mixer_title_5');
+    expect(mixerPageUrlStorageKey(5)).toBe('mixer_page_url_5');
   });
 
   it('TabState のキーの接頭辞 (tab_) で始まらない', () => {
     expect(mixerOffsetStorageKey(5).startsWith(STORAGE_KEY_PREFIX)).toBe(false);
     expect(mixerTitleStorageKey(5).startsWith(STORAGE_KEY_PREFIX)).toBe(false);
+    expect(mixerPageUrlStorageKey(5).startsWith(STORAGE_KEY_PREFIX)).toBe(false);
   });
 });
 
