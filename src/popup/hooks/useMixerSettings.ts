@@ -8,6 +8,7 @@ import {
   normalizeMixerSettings,
   saveMixerSettings,
   type MixerSettings,
+  type MixerSettingsInput,
 } from '@/shared/mixer-settings';
 
 export type UseMixerSettingsResult = {
@@ -15,7 +16,7 @@ export type UseMixerSettingsResult = {
   // storage からの初回読み込みが終わったか (失敗した場合も既定値で true になる)
   isReady: boolean;
   // 保存時刻 (updatedAt) は update が付けるので、呼び出し側は変えたい値だけを渡す
-  update: (next: Omit<MixerSettings, 'updatedAt'>) => Promise<void>;
+  update: (next: MixerSettingsInput) => Promise<void>;
 };
 
 // chrome.storage.local の全タブ共通のミキサー設定を読み込み、storage.onChanged で変更を購読する。
@@ -55,7 +56,7 @@ export const useMixerSettings = (): UseMixerSettingsResult => {
   }, []);
 
   const update = useCallback(
-    async (next: Omit<MixerSettings, 'updatedAt'>): Promise<void> => {
+    async (next: MixerSettingsInput): Promise<void> => {
       // 版数は画面の state ではなく storage の最新値から決める (別の popup が先に保存している場合も、
       // その値より大きくするため)。
       const stored = await loadMixerSettings();

@@ -23,7 +23,10 @@ export type MixerConfig = {
   fastLoudnessTimeConstantSec: number;
   // 速い平均と遅い平均の差 (dB) がこれを超えたら追従モードを始める
   catchUpEnterDb: number;
-  // 追従モード中に、速い平均と遅い平均の差 (dB) がこれ未満に戻ったら追従モードを終える
+  // 追従モード中に、速い平均と遅い平均の差 (dB) がこれ未満に戻ったら追従モードを終える。
+  // 追従モード中は 2 つの平均が同じ時定数で同じ音量を追うため、差は入力のばらつきに関係なく一定の割合で
+  // 縮む。その間、遅い平均と実際の音量の差は「2 つの平均の差 × (変化の大きさ ÷ catchUpEnterDb)」程度で
+  // 推移するので、大きな変化でも追いつき切ってから抜けられるよう小さい値にする
   catchUpExitDb: number;
   // 入力の RMS (dBFS) がこれ未満のブロックは無音として扱い、音量の平均を更新しない
   gateDb: number;
@@ -43,7 +46,7 @@ export const MIXER_CONFIG: MixerConfig = {
   loudnessTimeConstantSec: 5,
   fastLoudnessTimeConstantSec: 0.5,
   catchUpEnterDb: 5,
-  catchUpExitDb: 0.5,
+  catchUpExitDb: 0.1,
   gateDb: -50,
   soundingHoldSec: 3,
   minAutoGainDb: -12,
@@ -112,18 +115,35 @@ export const stepTabLoudness = (
   if (measurement.balanceLevelDb === null) {
     return { ...state, elapsedSec };
   }
-  // TODO(Phase B): 速い平均と追従モードを実装する。いまは遅い平均だけを更新する
-  return {
-    ...state,
-    loudnessDb: updateExponentialAverage(
-      state.loudnessDb,
-      measurement.balanceLevelDb,
-      measurement.dtSec,
-      config.loudnessTimeConstantSec,
-    ),
-    silentSec: 0,
-    elapsedSec,
-  };
+  const fastLoudnessDb = updateExponentialAverage(
+    state.fastLoudnessDb,
+    measurement.balanceLevelDb,
+    measurement.dtSec,
+    config.fastLoudnessTimeConstantSec,
+  );
+  const catchingUp = decideCatchingUp(state, fastLoudnessDb, config);
+  const loudnessDb = updateExponentialAverage(
+    state.loudnessDb,
+    measurement.balanceLevelDb,
+    measurement.dtSec,
+    catchingUp ? config.fastLoudnessTimeConstantSec : config.loudnessTimeConstantSec,
+  );
+  return { loudnessDb, fastLoudnessDb, catchingUp, silentSec: 0, elapsedSec };
+};
+
+// stepTabLoudness の手順 4-b。更新後の速い平均と更新前の遅い平均の差で、追従モードにするかを返す。
+// 開始 (catchUpEnterDb) と終了 (catchUpExitDb) で閾値を分け、差が開始の閾値を下回った時点で
+// 追従モードを抜けて、残りの差を遅い時定数で詰めることにならないようにする。
+const decideCatchingUp = (
+  state: TabLoudnessState,
+  fastLoudnessDb: number,
+  config: MixerConfig,
+): boolean => {
+  if (state.loudnessDb === null) return false;
+  const differenceDb = Math.abs(fastLoudnessDb - state.loudnessDb);
+  return state.catchingUp
+    ? differenceDb >= config.catchUpExitDb
+    : differenceDb > config.catchUpEnterDb;
 };
 
 // 「音が出ているタブ」か (中央値の計算に含めるか) を返す。

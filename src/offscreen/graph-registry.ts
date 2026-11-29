@@ -144,8 +144,12 @@ export const setTabMixerOffset = (tabId: number, offsetDb: number): boolean => {
 // 音が出るまでは、そのタブを中央値の計算から外す (isTabSounding が false になる)。
 // GainNode への反映は処理ループが毎 tick 行うため、ここでは状態の更新のみ行う。
 export const resetTabMixer = (tabId: number): boolean => {
-  // TODO(Phase B): 実装する
-  return entries.has(tabId);
+  const entry = entries.get(tabId);
+  if (entry === undefined) return false;
+  entry.mixerOffsetDb = 0;
+  entry.loudnessState = INITIAL_TAB_LOUDNESS_STATE;
+  entry.autoBalanceGainDb = 0;
+  return true;
 };
 
 export const removeTab = (tabId: number): void => {

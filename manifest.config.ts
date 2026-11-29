@@ -15,7 +15,9 @@ export default defineManifest({
     service_worker: 'src/background/service-worker.ts',
     type: 'module',
   },
-  permissions: ['tabCapture', 'offscreen', 'storage', 'activeTab'],
+  // webNavigation は、ミキサーの「別ページへ移動したらリセットする」設定で、pushState による
+  // ページ内遷移 (history の URL の変更) も検知するために使う。
+  permissions: ['tabCapture', 'offscreen', 'storage', 'activeTab', 'webNavigation'],
   web_accessible_resources: [
     {
       resources: ['src/offscreen/offscreen.html'],

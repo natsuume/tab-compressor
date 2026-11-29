@@ -12,11 +12,15 @@ import { DEFAULT_PRESET, DEFAULT_PRESET_ID } from '@/shared/presets';
 import { loadUserPresets } from '@/shared/user-presets';
 import { decideAutoEnableState, loadAutoEnableSettings } from '@/shared/auto-enable-settings';
 import { DEFAULT_MIXER_SETTINGS, loadMixerSettings } from '@/shared/mixer-settings';
+import { isPageChange } from '@/shared/page-change';
 import {
   loadMixerOffsetDb,
+  loadTabPageUrl,
   mixerOffsetStorageKey,
+  mixerPageUrlStorageKey,
   mixerTitleStorageKey,
-  normalizeMixerOffsetDb,
+  saveMixerOffsetDb,
+  saveTabPageUrl,
   saveTabTitle,
 } from '@/shared/tab-mixer';
 import { ensureOffscreenDocument } from './offscreen-manager';
@@ -519,11 +523,14 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
           case 'UPDATE_MIXER_OFFSET': {
             // storage への保存は送信元 (popup) が送信前に行う契約 (UPDATE_PARAMS と同じ)。
             // このハンドラの責務は Offscreen への反映のみ。
+            // Offscreen にはメッセージの値ではなく、storage から読み直した値を送る。popup の保存と
+            // このメッセージの到着の間に、別ページへの移動によるリセット (SW が 0 dB を保存) が
+            // 挟まっても、storage と Offscreen のオフセットが最後に保存された値で揃うようにするため。
             if (await isMonitoredTab(raw.tabId)) {
               await sendOrCleanupOnMissingGraph(raw.tabId, {
                 type: 'UPDATE_MIXER_OFFSET',
                 tabId: raw.tabId,
-                offsetDb: normalizeMixerOffsetDb(raw.offsetDb),
+                offsetDb: await loadMixerOffsetDb(raw.tabId),
               });
             }
             return { ok: true };
@@ -573,13 +580,64 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
   return true;
 });
 
+// ミキサー設定の resetOnPageChange が ON のとき、コンプレッサー ON のタブが別ページへ移動したら、
+// そのタブの手動オフセットと自動補正をリセットする。呼び出し側で withTabLock を取ること。
+// 1. コンプレッサー OFF のタブはミキサーの対象外なので何もしない (URL も記録しない)
+// 2. 前回記録した URL を読み、今回の URL を記録し直す (リセットするかどうかに関わらず)
+// 3. isPageChange が false なら終える
+// 4. storage の手動オフセットを 0 dB にしてから、グラフがあれば Offscreen にリセットを依頼する。
+//    リセットのためだけに Offscreen は作らない (グラフが無ければ、次の SET_STREAM が storage の
+//    0 dB で始まり、音量の計測も初期状態から始まる)
+const resetMixerOnPageChange = async (
+  tabId: number,
+  url: string,
+  isReload: boolean,
+): Promise<void> => {
+  const state = await loadTabState(tabId);
+  if (state?.enabled !== true) return;
+  const previousUrl = await loadTabPageUrl(tabId);
+  await saveTabPageUrl(tabId, url);
+  if (!isPageChange({ previousUrl, nextUrl: url, isReload })) return;
+  await saveMixerOffsetDb(tabId, 0);
+  if (await isMonitoredTab(tabId)) {
+    await sendOrCleanupOnMissingGraph(tabId, { type: 'RESET_MIXER_TAB', tabId });
+  }
+};
+
+// webNavigation の main frame のナビゲーション (通常の遷移の onCommitted と、pushState による
+// ページ内遷移の onHistoryStateUpdated) を受け取る。全タブのナビゲーションで SW が起きるため、
+// サブフレームは storage を読まずに捨て、設定が OFF なら設定の読み込み 1 回で終える。
+const handleMainFrameNavigation = (
+  details: chrome.webNavigation.WebNavigationTransitionCallbackDetails,
+): void => {
+  if (details.frameId !== 0) return;
+  void (async () => {
+    const settings = await loadMixerSettings();
+    if (!settings.resetOnPageChange) return;
+    // no-op で終わる可能性があるので Offscreen は作成しない (メッセージのハンドラと同じ)。
+    await syncMonitoredTabsIfStale();
+    await withTabLock(details.tabId, () =>
+      resetMixerOnPageChange(details.tabId, details.url, details.transitionType === 'reload'),
+    );
+  })().catch((err: unknown) => {
+    console.warn('[tab-compressor] mixer reset on page change failed', err);
+  });
+};
+
+chrome.webNavigation.onCommitted.addListener(handleMainFrameNavigation);
+chrome.webNavigation.onHistoryStateUpdated.addListener(handleMainFrameNavigation);
+
 chrome.tabs.onRemoved.addListener((tabId) => {
   void withTabLock(tabId, async () => {
     await chrome.storage.session.remove(tabStorageKey(tabId));
     await unmarkTabManuallyDisabled(tabId);
     await removeMonitoredTab(tabId);
     await bestEffortDestroyGraph(tabId);
-    await chrome.storage.session.remove([mixerOffsetStorageKey(tabId), mixerTitleStorageKey(tabId)]);
+    await chrome.storage.session.remove([
+      mixerOffsetStorageKey(tabId),
+      mixerTitleStorageKey(tabId),
+      mixerPageUrlStorageKey(tabId),
+    ]);
   });
 });
 

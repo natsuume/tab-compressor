@@ -14,8 +14,8 @@ export type PageNavigation = {
 // URL から `#` 以降 (フラグメント) を取り除いた文字列を返す。`#` を含まなければそのまま返す。
 // ページ内のアンカーへの移動を別ページとして扱わないため。
 export const stripUrlFragment = (url: string): string => {
-  // TODO(Phase B): 実装する
-  return url;
+  const fragmentStart = url.indexOf('#');
+  return fragmentStart === -1 ? url : url.slice(0, fragmentStart);
 };
 
 // 別ページへの移動かを返す。上から順に判定する。
@@ -23,7 +23,7 @@ export const stripUrlFragment = (url: string): string => {
 // 2. previousUrl が null なら true (比べる URL が無いので、再読み込み以外は別ページとみなす)
 // 3. フラグメントを除いた previousUrl と nextUrl が異なれば true、同じなら false
 export const isPageChange = (navigation: PageNavigation): boolean => {
-  // TODO(Phase B): 実装する
-  void navigation;
-  return false;
+  if (navigation.isReload) return false;
+  if (navigation.previousUrl === null) return true;
+  return stripUrlFragment(navigation.previousUrl) !== stripUrlFragment(navigation.nextUrl);
 };

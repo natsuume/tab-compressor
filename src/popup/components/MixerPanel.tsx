@@ -1,7 +1,8 @@
 import { useId } from 'react';
-import type { MixerSettings } from '@/shared/mixer-settings';
+import type { MixerSettings, MixerSettingsInput } from '@/shared/mixer-settings';
 import type { MeterValues } from '../hooks/useMeterStream';
 import type { MixerTab, MixerTabsStatus } from '../hooks/useMixerTabs';
+import { MixerSettingToggle } from './MixerSettingToggle';
 import { MixerTabRow } from './MixerTabRow';
 
 type MixerPanelProps = {
@@ -11,9 +12,9 @@ type MixerPanelProps = {
   currentTabId: number | null;
   meters: ReadonlyMap<number, MeterValues>;
   settings: MixerSettings;
-  // 設定の読み込みが終わったか。終わるまでは自動追従の切り替えを受け付けない
+  // 設定の読み込みが終わったか。終わるまでは設定の切り替えを受け付けない
   isSettingsReady: boolean;
-  onAutoBalanceChange: (next: boolean) => void;
+  onSettingsChange: (next: MixerSettingsInput) => void;
   onOffsetChange: (tabId: number, offsetDb: number) => void;
 };
 
@@ -54,9 +55,8 @@ const MixerTabList = ({ status, tabs, currentTabId, meters, onOffsetChange }: Mi
 };
 
 // コンプレッサー ON のタブの音量バランスを揃えるミキサー。
-// 先頭行は全タブ共通の自動追従の切り替え、その下にタブごとの行を並べる。
-// 設定の読み込み中もフォーカスできるよう native の disabled は使わず aria-disabled で表し、
-// 変更できない理由を aria-describedby で読み上げられるようにする。
+// 先頭に全タブ共通の設定 (自動追従・別ページへの移動でのリセット) の切り替え、その下にタブごとの行を並べる。
+// 設定の読み込みが終わるまでは、どちらの切り替えも受け付けない。
 export const MixerPanel = ({
   status,
   tabs,
@@ -64,7 +64,7 @@ export const MixerPanel = ({
   meters,
   settings,
   isSettingsReady,
-  onAutoBalanceChange,
+  onSettingsChange,
   onOffsetChange,
 }: MixerPanelProps) => {
   const disabledReasonId = useId();
@@ -72,23 +72,22 @@ export const MixerPanel = ({
 
   return (
     <div className="mixer-panel">
-      <label
-        className="mixer-panel__toggle"
-        data-disabled={toggleDisabled}
-        title="音が出ているタブの音量の中央値に、各タブの音量を寄せます。オフセットはその上に加算されます"
-      >
-        <input
-          type="checkbox"
-          checked={settings.autoBalance}
-          aria-disabled={toggleDisabled}
-          aria-describedby={toggleDisabled ? disabledReasonId : undefined}
-          onChange={(e) => {
-            if (toggleDisabled) return;
-            onAutoBalanceChange(e.target.checked);
-          }}
-        />
-        音量バランスを自動で揃える
-      </label>
+      <MixerSettingToggle
+        checked={settings.autoBalance}
+        disabled={toggleDisabled}
+        disabledReasonId={disabledReasonId}
+        label="音量バランスを自動で揃える"
+        description="音が出ているタブの音量の中央値に、各タブの音量を寄せます。オフセットはその上に加算されます"
+        onChange={(autoBalance) => onSettingsChange({ ...settings, autoBalance })}
+      />
+      <MixerSettingToggle
+        checked={settings.resetOnPageChange}
+        disabled={toggleDisabled}
+        disabledReasonId={disabledReasonId}
+        label="別ページへ移動したらオフセットと自動補正をリセットする"
+        description="コンプレッサーが ON のタブで別のページへ移動すると (同じページの再読み込みは除く)、そのタブのオフセットを 0 dB に戻し、自動補正を計測し直します"
+        onChange={(resetOnPageChange) => onSettingsChange({ ...settings, resetOnPageChange })}
+      />
       <span id={disabledReasonId} className="visually-hidden">
         設定を読み込んでいます
       </span>

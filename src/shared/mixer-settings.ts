@@ -30,12 +30,15 @@ export const DEFAULT_MIXER_SETTINGS: MixerSettings = {
 export const normalizeMixerSettings = (raw: unknown): MixerSettings => {
   if (typeof raw !== 'object' || raw === null) return DEFAULT_MIXER_SETTINGS;
   const autoBalance = 'autoBalance' in raw ? raw.autoBalance : undefined;
+  const resetOnPageChange = 'resetOnPageChange' in raw ? raw.resetOnPageChange : undefined;
   const updatedAt = 'updatedAt' in raw ? raw.updatedAt : undefined;
   return {
     autoBalance:
       typeof autoBalance === 'boolean' ? autoBalance : DEFAULT_MIXER_SETTINGS.autoBalance,
-    // TODO(Phase B): 保存された値を読む
-    resetOnPageChange: DEFAULT_MIXER_SETTINGS.resetOnPageChange,
+    resetOnPageChange:
+      typeof resetOnPageChange === 'boolean'
+        ? resetOnPageChange
+        : DEFAULT_MIXER_SETTINGS.resetOnPageChange,
     updatedAt:
       typeof updatedAt === 'number' && Number.isFinite(updatedAt) && updatedAt >= 0
         ? updatedAt

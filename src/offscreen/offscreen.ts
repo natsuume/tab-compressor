@@ -4,6 +4,7 @@ import { normalizeMixerSettings } from '@/shared/mixer-settings';
 import { normalizeMixerOffsetDb } from '@/shared/tab-mixer';
 import {
   removeTab,
+  resetTabMixer,
   setStreamForTab,
   setTabEnabled,
   setTabMixerOffset,
@@ -59,6 +60,11 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
           return { ok: true };
         case 'SET_MIXER_SETTINGS':
           applyMixerSettings(normalizeMixerSettings(raw.settings));
+          return { ok: true };
+        case 'RESET_MIXER_TAB':
+          if (!resetTabMixer(raw.tabId)) {
+            return { ok: false, error: OFFSCREEN_NO_GRAPH_ERROR };
+          }
           return { ok: true };
         case 'STOP_MONITOR':
           stopMonitoringTab(raw.tabId);
