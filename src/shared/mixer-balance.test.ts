@@ -34,7 +34,7 @@ const settledState = (
   fastLoudnessDb: loudnessDb,
   inputLoudnessDb: INPUT_DB,
   fastInputLoudnessDb: INPUT_DB,
-  catchingUp: false,
+  catchUpDirection: null,
   dropPendingSec: 0,
   silentSec: 0,
   elapsedSec: 10,
@@ -70,7 +70,7 @@ describe('stepTabLoudness', () => {
     expect(next.fastLoudnessDb).toBe(-24);
     expect(next.inputLoudnessDb).toBe(-20);
     expect(next.fastInputLoudnessDb).toBe(-20);
-    expect(next.catchingUp).toBe(false);
+    expect(next.catchUpDirection).toBeNull();
     expect(next.dropPendingSec).toBe(0);
     expect(next.silentSec).toBe(0);
     expect(next.elapsedSec).toBeCloseTo(MIXER_CONFIG.warmupSec + 0.1);
@@ -97,20 +97,20 @@ describe('stepTabLoudness', () => {
   });
 
   it('入力がゲート未満なら、2 つの平均と追従モードは据え置き、無音の経過秒が dtSec だけ増える', () => {
-    const state = settledState(-24, { fastLoudnessDb: -18, catchingUp: true, silentSec: 1 });
+    const state = settledState(-24, { fastLoudnessDb: -18, catchUpDirection: 'rising', silentSec: 1 });
     const next = stepTabLoudness(state, { inputDb: -60, balanceLevelDb: -70, dtSec: 0.1 });
     expect(next.loudnessDb).toBe(-24);
     expect(next.fastLoudnessDb).toBe(-18);
-    expect(next.catchingUp).toBe(true);
+    expect(next.catchUpDirection).toBe('rising');
     expect(next.silentSec).toBeCloseTo(1.1);
   });
 
   it('バランス基準の音量が計測できない (null) ブロックでは、2 つの平均・追従モード・無音の経過秒を据え置く', () => {
-    const state = settledState(-24, { fastLoudnessDb: -18, catchingUp: true, silentSec: 1 });
+    const state = settledState(-24, { fastLoudnessDb: -18, catchUpDirection: 'rising', silentSec: 1 });
     const next = stepTabLoudness(state, { inputDb: -20, balanceLevelDb: null, dtSec: 0.1 });
     expect(next.loudnessDb).toBe(-24);
     expect(next.fastLoudnessDb).toBe(-18);
-    expect(next.catchingUp).toBe(true);
+    expect(next.catchUpDirection).toBe('rising');
     expect(next.silentSec).toBe(1);
     expect(next.elapsedSec).toBeCloseTo(10.1);
   });
@@ -123,7 +123,7 @@ describe('stepTabLoudness', () => {
     });
     // 速い平均: -24 + 3 × (1 - e^-10) ≈ -21.00 → 遅い平均 (-24) との差は約 3 dB
     expect(next.fastLoudnessDb).toBeCloseTo(-21, 3);
-    expect(next.catchingUp).toBe(false);
+    expect(next.catchUpDirection).toBeNull();
     // 遅い平均: -24 + 3 × (1 - e^-1) ≈ -22.10
     expect(next.loudnessDb).toBeCloseTo(-22.1, 2);
     expect(next.silentSec).toBe(0);
@@ -137,23 +137,23 @@ describe('stepTabLoudness', () => {
     });
     // 速い平均: -30 + 10 × (1 - e^-1) ≈ -23.68 → 遅い平均 (-30) との差は約 6.3 dB
     expect(next.fastLoudnessDb).toBeCloseTo(-23.68, 2);
-    expect(next.catchingUp).toBe(true);
+    expect(next.catchUpDirection).toBe('rising');
     // 遅い平均も速い時定数 (0.5 秒) で進むので、速い平均と同じ -23.68 になる
     expect(next.loudnessDb).toBeCloseTo(-23.68, 2);
   });
 
   it('追従モード中は、差が終了の閾値 (0.1 dB) 以上の間は追従モードを続ける', () => {
-    const state = settledState(-22, { fastLoudnessDb: -20, catchingUp: true });
+    const state = settledState(-22, { fastLoudnessDb: -20, catchUpDirection: 'rising' });
     const next = stepTabLoudness(state, { inputDb: -20, balanceLevelDb: -20, dtSec: TICK_SEC });
-    expect(next.catchingUp).toBe(true);
+    expect(next.catchUpDirection).toBe('rising');
     // -22 + 2 × (1 - e^(-(1/30) / 0.5)) ≈ -21.87
     expect(next.loudnessDb).toBeCloseTo(-21.87, 2);
   });
 
   it('追従モード中に差が終了の閾値 (0.1 dB) 未満に戻ったら、追従モードを終えて遅い時定数に戻る', () => {
-    const state = settledState(-20.05, { fastLoudnessDb: -20, catchingUp: true });
+    const state = settledState(-20.05, { fastLoudnessDb: -20, catchUpDirection: 'rising' });
     const next = stepTabLoudness(state, { inputDb: -20, balanceLevelDb: -20, dtSec: TICK_SEC });
-    expect(next.catchingUp).toBe(false);
+    expect(next.catchUpDirection).toBeNull();
     // 遅い時定数 (5 秒) で 1 tick 分進む
     const expected =
       -20.05 + 0.05 * (1 - Math.exp(-TICK_SEC / MIXER_CONFIG.loudnessTimeConstantSec));
@@ -180,7 +180,7 @@ describe('stepTabLoudness', () => {
     // 保留中 (合計 2.5 秒まで) は追従モードに入らず、遅い平均も変わらない
     for (let tick = 15; tick < 75; tick += 1) {
       state = stepTabLoudness(state, { inputDb: -30, balanceLevelDb: -30, dtSec: TICK_SEC });
-      expect(state.catchingUp).toBe(false);
+      expect(state.catchUpDirection).toBeNull();
       expect(state.loudnessDb).toBe(heldLoudnessDb);
     }
     expect(heldLoudnessDb).toBeGreaterThan(-21);
@@ -199,7 +199,41 @@ describe('stepTabLoudness', () => {
       expect(state.loudnessDb ?? Number.NaN).toBeGreaterThan(-22);
     }
     expect(state.dropPendingSec).toBe(0);
-    expect(state.catchingUp).toBe(false);
+    expect(state.catchUpDirection).toBeNull();
+  });
+
+  it('追従モード中は、追従の向きと逆向きのブロックでは遅い平均を遅い時定数で更新する', () => {
+    const state = settledState(-24, { fastLoudnessDb: -20, catchUpDirection: 'rising' });
+    const next = stepTabLoudness(state, { inputDb: INPUT_DB, balanceLevelDb: -26, dtSec: TICK_SEC });
+    // 速い平均 (-20 → 約 -20.39) はまだ遅い平均より大きいので、rising の追従モードは続く
+    expect(next.catchUpDirection).toBe('rising');
+    const expected = -24 - 2 * (1 - Math.exp(-TICK_SEC / MIXER_CONFIG.loudnessTimeConstantSec));
+    expect(next.loudnessDb).toBeCloseTo(expected, 6);
+  });
+
+  it('追従モード中に差の符号が追従の向きと逆になったら、追従モードを終える', () => {
+    // rising の追従で、遅い平均が速い平均を追い越した状態
+    const state = settledState(-19.8, { fastLoudnessDb: -20, catchUpDirection: 'rising' });
+    const next = stepTabLoudness(state, { inputDb: INPUT_DB, balanceLevelDb: -20, dtSec: TICK_SEC });
+    expect(next.catchUpDirection).toBeNull();
+    expect(next.dropPendingSec).toBe(0);
+  });
+
+  it('大きくなる向きの追従モード中に静かな区間が来ても、遅い平均を速くは下げず、保留する', () => {
+    let state = settledState(-30);
+    // 10 dB 大きくなって追従モード (rising) に入る
+    for (let tick = 0; tick < 15; tick += 1) {
+      state = stepTabLoudness(state, { inputDb: -20, balanceLevelDb: -20, dtSec: TICK_SEC });
+    }
+    expect(state.catchUpDirection).toBe('rising');
+    const loudnessAtQuietStart = state.loudnessDb ?? Number.NaN;
+    // 追従モードの途中で 2 秒間 20 dB 静かになる
+    for (let tick = 0; tick < 60; tick += 1) {
+      state = stepTabLoudness(state, { inputDb: -40, balanceLevelDb: -40, dtSec: TICK_SEC });
+      expect(state.catchUpDirection).not.toBe('falling');
+      expect(state.loudnessDb ?? Number.NaN).toBeGreaterThan(loudnessAtQuietStart - 2);
+    }
+    expect(state.dropPendingSec).toBeGreaterThan(0);
   });
 
   it('入力の音量が 5 dB を超えて大きくなれば、バランス基準の音量の差が 5 dB 以下でも追従モードに入る', () => {
@@ -212,7 +246,7 @@ describe('stepTabLoudness', () => {
     });
     // 入力の速い平均: -30 + 10 × (1 - e^-1) ≈ -23.68 → 入力の遅い平均 (-30) との差は約 6.3 dB
     expect(next.fastInputLoudnessDb).toBeCloseTo(-23.68, 2);
-    expect(next.catchingUp).toBe(true);
+    expect(next.catchUpDirection).toBe('rising');
     // バランス基準の遅い平均も速い時定数で進む: -24 + 4 × (1 - e^-1) ≈ -21.47
     expect(next.loudnessDb).toBeCloseTo(-21.47, 2);
     // 入力の遅い平均も速い時定数で進む
@@ -227,7 +261,7 @@ describe('stepTabLoudness', () => {
     let state = settledState(-24);
     for (let tick = 0; tick < 60; tick += 1) {
       state = stepTabLoudness(state, { inputDb: -20, balanceLevelDb: -20, dtSec: TICK_SEC });
-      expect(state.catchingUp).toBe(false);
+      expect(state.catchUpDirection).toBeNull();
     }
     // 2 秒後の遅い平均: -24 + 4 × (1 - e^(-2 / 5)) ≈ -22.68
     expect(state.loudnessDb).toBeCloseTo(-22.68, 1);

@@ -624,13 +624,17 @@ const handleEnabledTabNavigation = async (tabId: number, url: string): Promise<v
   }
 };
 
-// webNavigation の main frame のナビゲーション (通常の遷移の onCommitted と、pushState による
-// ページ内遷移の onHistoryStateUpdated) を受け取る。全タブのナビゲーションで SW が起きるため、
-// サブフレームは storage を読まずに捨て、コンプレッサー OFF のタブは TabState の読み込み 1 回で終える。
+// webNavigation の、表示中のページの最上位フレームのナビゲーション (通常の遷移の onCommitted と、
+// pushState によるページ内遷移の onHistoryStateUpdated) を受け取る。全タブのナビゲーションで SW が
+// 起きるため、それ以外のフレームのイベントは storage を読まずに捨て、コンプレッサー OFF のタブは
+// TabState の読み込み 1 回で終える。
+// 最上位フレームかを frameId === 0 ではなく frameType と documentLifecycle で判定する。プリレンダリング済み
+// ページの有効化と bfcache からの復元でも onCommitted が発火するが、そのときの frameId は 0 とは限らない。
+// 一方でプリレンダリング中 (documentLifecycle が prerender) のイベントは、まだ表示されていないので除く。
 const handleMainFrameNavigation = (
   details: chrome.webNavigation.WebNavigationTransitionCallbackDetails,
 ): void => {
-  if (details.frameId !== 0) return;
+  if (details.frameType !== 'outermost_frame' || details.documentLifecycle !== 'active') return;
   void withTabLock(details.tabId, () =>
     handleEnabledTabNavigation(details.tabId, details.url),
   ).catch((err: unknown) => {
