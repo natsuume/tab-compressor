@@ -227,11 +227,24 @@ const recordTabTitle = async (tabId: number): Promise<void> => {
   }
 };
 
+// コンプレッサー ON のタブの現在の URL を、別ページへの移動の判定 (resetMixerOnPageChange) で
+// 比べる元として記録する。ON にした直後のタブでも、最初のナビゲーションで比べる URL があるようにするため。
+// webNavigation.getFrame は popup が閉じている (activeTab が無い) ときも URL を返す。
+// 記録できなくても attach は止めず、ログだけ出す (記録が無い間はリセットしない)。
+const recordTabPageUrl = async (tabId: number): Promise<void> => {
+  try {
+    const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 });
+    if (frame !== null) await saveTabPageUrl(tabId, frame.url);
+  } catch (err) {
+    console.warn('[tab-compressor] tab page url record failed', err);
+  }
+};
+
 // 既存グラフがあれば経路切替のみ、なければタブキャプチャから構築。
 // 同一 tabId 並行は withTabLock で防がれる前提。SET_ENABLED が "no graph" で
 // 失敗した場合 (cache と実グラフの不整合) のみ cache を捨てて attach 経路にフォールバック。
 // transport エラー等は素直に伝播させ、勝手にグラフを作り直さない。
-const attachOrToggleGraph = async (
+const switchOrAttachGraph = async (
   tabId: number,
   params: CompressorParams,
   enabled: boolean,
@@ -253,6 +266,16 @@ const attachOrToggleGraph = async (
   const mixer = await loadMixerStreamState(tabId);
   await sendToOffscreen({ type: 'SET_STREAM', tabId, streamId, params, enabled, mixer });
   await addMonitoredTab(tabId);
+};
+
+// switchOrAttachGraph でグラフを用意し、コンプレッサーを ON にした場合はタブの URL を記録する。
+const attachOrToggleGraph = async (
+  tabId: number,
+  params: CompressorParams,
+  enabled: boolean,
+): Promise<void> => {
+  await switchOrAttachGraph(tabId, params, enabled);
+  if (enabled) await recordTabPageUrl(tabId);
 };
 
 // 未操作のタブ (TabState が無いタブ) を、自動有効化設定に従って ON にする。ON にしたら true。
@@ -580,15 +603,17 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
   return true;
 });
 
-// ミキサー設定の resetOnPageChange が ON のとき、コンプレッサー ON のタブが別ページへ移動したら、
-// そのタブの手動オフセットと自動補正をリセットする。呼び出し側で withTabLock を取ること。
+// コンプレッサー ON のタブのナビゲーションごとに URL を記録し直し、ミキサー設定の resetOnPageChange が
+// ON で別ページへの移動なら、そのタブの手動オフセットと自動補正をリセットする。
+// 呼び出し側で withTabLock を取ること。
 // 1. コンプレッサー OFF のタブはミキサーの対象外なので何もしない (URL も記録しない)
-// 2. 前回記録した URL を読み、今回の URL を記録し直す (リセットするかどうかに関わらず)
-// 3. isPageChange が false なら終える
+// 2. 前回記録した URL を読み、今回の URL を記録し直す。設定が OFF の間も記録し、設定を ON にした後の
+//    最初のナビゲーションで古い URL と比べないようにする
+// 3. 設定が OFF、または isPageChange が false なら終える
 // 4. storage の手動オフセットを 0 dB にしてから、グラフがあれば Offscreen にリセットを依頼する。
 //    リセットのためだけに Offscreen は作らない (グラフが無ければ、次の SET_STREAM が storage の
 //    0 dB で始まり、音量の計測も初期状態から始まる)
-const resetMixerOnPageChange = async (
+const handleEnabledTabNavigation = async (
   tabId: number,
   url: string,
   isReload: boolean,
@@ -597,8 +622,12 @@ const resetMixerOnPageChange = async (
   if (state?.enabled !== true) return;
   const previousUrl = await loadTabPageUrl(tabId);
   await saveTabPageUrl(tabId, url);
+  const settings = await loadMixerSettings();
+  if (!settings.resetOnPageChange) return;
   if (!isPageChange({ previousUrl, nextUrl: url, isReload })) return;
   await saveMixerOffsetDb(tabId, 0);
+  // Offscreen は作成しない (メッセージのハンドラと同じく、整合性だけ取ってから送る)。
+  await syncMonitoredTabsIfStale();
   if (await isMonitoredTab(tabId)) {
     await sendOrCleanupOnMissingGraph(tabId, { type: 'RESET_MIXER_TAB', tabId });
   }
@@ -606,20 +635,14 @@ const resetMixerOnPageChange = async (
 
 // webNavigation の main frame のナビゲーション (通常の遷移の onCommitted と、pushState による
 // ページ内遷移の onHistoryStateUpdated) を受け取る。全タブのナビゲーションで SW が起きるため、
-// サブフレームは storage を読まずに捨て、設定が OFF なら設定の読み込み 1 回で終える。
+// サブフレームは storage を読まずに捨て、コンプレッサー OFF のタブは TabState の読み込み 1 回で終える。
 const handleMainFrameNavigation = (
   details: chrome.webNavigation.WebNavigationTransitionCallbackDetails,
 ): void => {
   if (details.frameId !== 0) return;
-  void (async () => {
-    const settings = await loadMixerSettings();
-    if (!settings.resetOnPageChange) return;
-    // no-op で終わる可能性があるので Offscreen は作成しない (メッセージのハンドラと同じ)。
-    await syncMonitoredTabsIfStale();
-    await withTabLock(details.tabId, () =>
-      resetMixerOnPageChange(details.tabId, details.url, details.transitionType === 'reload'),
-    );
-  })().catch((err: unknown) => {
+  void withTabLock(details.tabId, () =>
+    handleEnabledTabNavigation(details.tabId, details.url, details.transitionType === 'reload'),
+  ).catch((err: unknown) => {
     console.warn('[tab-compressor] mixer reset on page change failed', err);
   });
 };

@@ -20,10 +20,11 @@ export const stripUrlFragment = (url: string): string => {
 
 // 別ページへの移動かを返す。上から順に判定する。
 // 1. isReload なら false (同じページの再読み込みはリセットしない)
-// 2. previousUrl が null なら true (比べる URL が無いので、再読み込み以外は別ページとみなす)
+// 2. previousUrl が null なら false (比べる URL が無いので、別ページへの移動と確かめられない。
+//    同じ URL のままの history.replaceState などで、設定したばかりのオフセットを消さないため)
 // 3. フラグメントを除いた previousUrl と nextUrl が異なれば true、同じなら false
 export const isPageChange = (navigation: PageNavigation): boolean => {
   if (navigation.isReload) return false;
-  if (navigation.previousUrl === null) return true;
+  if (navigation.previousUrl === null) return false;
   return stripUrlFragment(navigation.previousUrl) !== stripUrlFragment(navigation.nextUrl);
 };

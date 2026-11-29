@@ -56,13 +56,10 @@ describe('isPageChange', () => {
     ).toBe(false);
   });
 
-  it('前回の URL が未記録なら、再読み込み以外は true', () => {
+  it('前回の URL が未記録なら、別ページへの移動と確かめられないので false', () => {
     expect(
       isPageChange({ previousUrl: null, nextUrl: 'https://example.com/a', isReload: false }),
-    ).toBe(true);
-  });
-
-  it('前回の URL が未記録でも、再読み込みなら false', () => {
+    ).toBe(false);
     expect(
       isPageChange({ previousUrl: null, nextUrl: 'https://example.com/a', isReload: true }),
     ).toBe(false);

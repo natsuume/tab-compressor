@@ -110,8 +110,8 @@ export const App = () => {
   );
 
   const handleMixerSettingsChange = useCallback(
-    (next: MixerSettingsInput) => {
-      void updateMixerSettings(next);
+    (patch: Partial<MixerSettingsInput>) => {
+      void updateMixerSettings(patch);
     },
     [updateMixerSettings],
   );

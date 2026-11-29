@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Msg } from '@/shared/messages';
 import {
   DEFAULT_MIXER_SETTINGS,
@@ -15,8 +15,8 @@ export type UseMixerSettingsResult = {
   settings: MixerSettings;
   // storage からの初回読み込みが終わったか (失敗した場合も既定値で true になる)
   isReady: boolean;
-  // 保存時刻 (updatedAt) は update が付けるので、呼び出し側は変えたい値だけを渡す
-  update: (next: MixerSettingsInput) => Promise<void>;
+  // 変えたい項目だけを渡す。渡さなかった項目は storage の最新値を残し、保存時刻 (updatedAt) は update が付ける
+  update: (patch: Partial<MixerSettingsInput>) => Promise<void>;
 };
 
 // chrome.storage.local の全タブ共通のミキサー設定を読み込み、storage.onChanged で変更を購読する。
@@ -55,21 +55,27 @@ export const useMixerSettings = (): UseMixerSettingsResult => {
     };
   }, []);
 
-  const update = useCallback(
-    async (next: MixerSettingsInput): Promise<void> => {
-      // 版数は画面の state ではなく storage の最新値から決める (別の popup が先に保存している場合も、
-      // その値より大きくするため)。
+  // update の読み込み→保存を 1 件ずつ順に行うための待ち行列。2 つの設定を続けて切り替えたときに、
+  // 後の保存が先の保存の前に読んだ値で、先に変えた設定を上書きしないようにする。
+  const updateQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+
+  const update = useCallback((patch: Partial<MixerSettingsInput>): Promise<void> => {
+    const run = updateQueueRef.current.then(async () => {
+      // 変えない項目と版数は、画面の state ではなく storage の最新値から決める
+      // (別の popup が先に保存している場合も、その値を残して版数をそれより大きくするため)。
       const stored = await loadMixerSettings();
       const settingsToSave: MixerSettings = {
-        ...next,
+        ...stored,
+        ...patch,
         updatedAt: nextMixerSettingsUpdatedAt(stored.updatedAt, Date.now()),
       };
       await saveMixerSettings(settingsToSave);
       const message: Msg = { type: 'UPDATE_MIXER_SETTINGS', settings: settingsToSave };
       await chrome.runtime.sendMessage(message);
-    },
-    [],
-  );
+    });
+    updateQueueRef.current = run.catch(() => undefined);
+    return run;
+  }, []);
 
   return { settings, isReady, update };
 };

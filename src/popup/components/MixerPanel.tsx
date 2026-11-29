@@ -14,7 +14,8 @@ type MixerPanelProps = {
   settings: MixerSettings;
   // 設定の読み込みが終わったか。終わるまでは設定の切り替えを受け付けない
   isSettingsReady: boolean;
-  onSettingsChange: (next: MixerSettingsInput) => void;
+  // 変えた項目だけを渡す
+  onSettingsChange: (patch: Partial<MixerSettingsInput>) => void;
   onOffsetChange: (tabId: number, offsetDb: number) => void;
 };
 
@@ -78,7 +79,7 @@ export const MixerPanel = ({
         disabledReasonId={disabledReasonId}
         label="音量バランスを自動で揃える"
         description="音が出ているタブの音量の中央値に、各タブの音量を寄せます。オフセットはその上に加算されます"
-        onChange={(autoBalance) => onSettingsChange({ ...settings, autoBalance })}
+        onChange={(autoBalance) => onSettingsChange({ autoBalance })}
       />
       <MixerSettingToggle
         checked={settings.resetOnPageChange}
@@ -86,7 +87,7 @@ export const MixerPanel = ({
         disabledReasonId={disabledReasonId}
         label="別ページへ移動したらオフセットと自動補正をリセットする"
         description="コンプレッサーが ON のタブで別のページへ移動すると (同じページの再読み込みは除く)、そのタブのオフセットを 0 dB に戻し、自動補正を計測し直します"
-        onChange={(resetOnPageChange) => onSettingsChange({ ...settings, resetOnPageChange })}
+        onChange={(resetOnPageChange) => onSettingsChange({ resetOnPageChange })}
       />
       <span id={disabledReasonId} className="visually-hidden">
         設定を読み込んでいます
