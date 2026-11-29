@@ -21,17 +21,15 @@ describe('isPageChange', () => {
       isPageChange({
         previousUrl: 'https://www.youtube.com/watch?v=aaa',
         nextUrl: 'https://www.youtube.com/watch?v=bbb',
-        isReload: false,
       }),
     ).toBe(true);
   });
 
-  it('URL が同じなら false', () => {
+  it('URL が同じなら (同じページの再読み込みなど) false', () => {
     expect(
       isPageChange({
         previousUrl: 'https://www.youtube.com/watch?v=aaa',
         nextUrl: 'https://www.youtube.com/watch?v=aaa',
-        isReload: false,
       }),
     ).toBe(false);
   });
@@ -41,27 +39,11 @@ describe('isPageChange', () => {
       isPageChange({
         previousUrl: 'https://example.com/article#intro',
         nextUrl: 'https://example.com/article#summary',
-        isReload: false,
-      }),
-    ).toBe(false);
-  });
-
-  it('再読み込みなら、URL が変わっていても false', () => {
-    expect(
-      isPageChange({
-        previousUrl: 'https://example.com/a',
-        nextUrl: 'https://example.com/b',
-        isReload: true,
       }),
     ).toBe(false);
   });
 
   it('前回の URL が未記録なら、別ページへの移動と確かめられないので false', () => {
-    expect(
-      isPageChange({ previousUrl: null, nextUrl: 'https://example.com/a', isReload: false }),
-    ).toBe(false);
-    expect(
-      isPageChange({ previousUrl: null, nextUrl: 'https://example.com/a', isReload: true }),
-    ).toBe(false);
+    expect(isPageChange({ previousUrl: null, nextUrl: 'https://example.com/a' })).toBe(false);
   });
 });
