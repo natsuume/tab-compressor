@@ -19,6 +19,7 @@ import {
   mixerOffsetStorageKey,
   mixerPageUrlStorageKey,
   mixerTitleStorageKey,
+  removeTabPageUrl,
   saveMixerOffsetDb,
   saveTabPageUrl,
   saveTabTitle,
@@ -233,13 +234,22 @@ const recordTabTitle = async (tabId: number): Promise<void> => {
 // 記録し直さない。ロック待ちのナビゲーションより先に新しい URL を記録すると、そのナビゲーションが
 // 自分の URL と比べることになり、別ページへの移動を見逃すため。ON の間の記録はナビゲーションの処理が更新する。
 // webNavigation.getFrame は popup が閉じている (activeTab が無い) ときも URL を返す。
-// 記録できなくても ON への切り替えは止めず、ログだけ出す (記録が無い間はリセットしない)。
+// URL を取得できなかったときは、前に ON だった期間の記録を削除する。古い記録が残ると、同じページでの
+// ナビゲーションを別ページへの移動と判定してしまうため (記録が無い間はリセットしない)。
+// 記録・削除に失敗しても ON への切り替えは止めず、ログだけ出す。
 const recordTabPageUrl = async (tabId: number): Promise<void> => {
   try {
     const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 });
-    if (frame !== null) await saveTabPageUrl(tabId, frame.url);
+    if (frame === null) {
+      await removeTabPageUrl(tabId);
+    } else {
+      await saveTabPageUrl(tabId, frame.url);
+    }
   } catch (err) {
     console.warn('[tab-compressor] tab page url record failed', err);
+    await removeTabPageUrl(tabId).catch((removeErr: unknown) => {
+      console.warn('[tab-compressor] stale tab page url remove failed', removeErr);
+    });
   }
 };
 

@@ -62,3 +62,8 @@ export const loadTabPageUrl = async (tabId: number): Promise<string | null> => {
 export const saveTabPageUrl = async (tabId: number, url: string): Promise<void> => {
   await chrome.storage.session.set({ [mixerPageUrlStorageKey(tabId)]: url });
 };
+
+// chrome.storage.session から記録済みのタブのページの URL を削除する。
+export const removeTabPageUrl = async (tabId: number): Promise<void> => {
+  await chrome.storage.session.remove(mixerPageUrlStorageKey(tabId));
+};
