@@ -21,6 +21,9 @@ export type TabBadgeInput = {
   audible: boolean;
 };
 
-export const decideTabBadge = (_input: TabBadgeInput): TabBadgeKind => {
-  throw new Error('decideTabBadge is not implemented yet');
+export const decideTabBadge = (input: TabBadgeInput): TabBadgeKind => {
+  if (input.enabled) return 'on';
+  if (input.autoOff) return 'auto-off';
+  if (input.awaitingAutoEnable && input.audible) return 'not-applied';
+  return 'none';
 };

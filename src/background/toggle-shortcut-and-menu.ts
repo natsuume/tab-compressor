@@ -12,13 +12,55 @@
 // manifest.config.ts の commands のキーと一致させる。
 export const TOGGLE_COMMAND_NAME = 'toggle-compressor';
 
-// runtime.onInstalled で呼び、右クリックメニューの項目を作り直す。
+const TOGGLE_MENU_ID = 'toggle-compressor';
+const TOGGLE_MENU_TITLE = 'このタブのコンプレッサーを ON / OFF';
+
+// runtime.onInstalled と runtime.onStartup で呼び、右クリックメニューの項目を作り直す。
+// 同じ id の項目が残っていると create がエラーになるので、先にすべて消す。
 export const createToggleContextMenu = (): void => {
-  // Phase B で実装する
+  void chrome.contextMenus.removeAll().then(() => {
+    chrome.contextMenus.create(
+      {
+        id: TOGGLE_MENU_ID,
+        title: TOGGLE_MENU_TITLE,
+        contexts: ['page', 'frame', 'video', 'audio'],
+      },
+      () => {
+        const err = chrome.runtime.lastError;
+        if (err !== undefined) {
+          console.warn('[tab-volume-balancer] context menu create failed', err.message);
+        }
+      },
+    );
+  }).catch((err: unknown) => {
+    console.warn('[tab-volume-balancer] context menu reset failed', err);
+  });
+};
+
+// onCommand の tab は省略されることがある。そのときは、ショートカットを受け取った
+// (最後にフォーカスした) ウィンドウのアクティブなタブを使う。見つからなければ null。
+const resolveCommandTabId = async (tab: chrome.tabs.Tab | undefined): Promise<number | null> => {
+  if (tab?.id !== undefined) return tab.id;
+  const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  return activeTab?.id ?? null;
 };
 
 // ショートカットと右クリックメニューのリスナーを登録する。Service Worker の起動時 (トップレベル) で呼ぶ。
 // 操作されたタブの ID を onToggle に渡す。タブが分からない場合は何もしない。
-export const registerToggleShortcutAndMenu = (_onToggle: (tabId: number) => void): void => {
-  // Phase B で実装する
+export const registerToggleShortcutAndMenu = (onToggle: (tabId: number) => void): void => {
+  chrome.commands.onCommand.addListener((command, tab) => {
+    if (command !== TOGGLE_COMMAND_NAME) return;
+    void resolveCommandTabId(tab).then((tabId) => {
+      if (tabId !== null) onToggle(tabId);
+    }).catch((err: unknown) => {
+      console.warn('[tab-volume-balancer] active tab lookup for shortcut failed', err);
+    });
+  });
+
+  chrome.contextMenus.onClicked.addListener((info, tab) => {
+    if (info.menuItemId !== TOGGLE_MENU_ID) return;
+    // タブに属さないページ (拡張の画面など) では tab.id が無いか、tabs.TAB_ID_NONE (-1) になる。
+    if (tab?.id === undefined || tab.id === chrome.tabs.TAB_ID_NONE) return;
+    onToggle(tab.id);
+  });
 };
