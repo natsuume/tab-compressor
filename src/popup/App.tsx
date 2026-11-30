@@ -34,7 +34,7 @@ export const App = () => {
   const {
     settings: mixerSettings,
     isReady: isMixerSettingsReady,
-    isSaving: isMixerSettingsSaving,
+    isSaveReflected: isMixerSettingsSaveReflected,
     update: updateMixerSettings,
   } = useMixerSettings();
   const { status: mixerStatus, tabs: mixerTabs, setOffset: setMixerOffset } = useMixerTabs();
@@ -189,7 +189,7 @@ export const App = () => {
           meters={tabMeters}
           settings={mixerSettings}
           isSettingsReady={isMixerSettingsReady}
-          isSettingsSaving={isMixerSettingsSaving}
+          isSettingsSaveReflected={isMixerSettingsSaveReflected}
           onSettingsChange={handleMixerSettingsChange}
           onOffsetChange={handleMixerOffsetChange}
         />

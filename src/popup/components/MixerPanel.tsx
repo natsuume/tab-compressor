@@ -20,8 +20,8 @@ type MixerPanelProps = {
   settings: MixerSettings;
   // 設定の読み込みが終わったか。終わるまでは設定の切り替えを受け付けない
   isSettingsReady: boolean;
-  // 設定の保存のうち、終わっていないものがあるか
-  isSettingsSaving: boolean;
+  // 設定の保存がすべて終わり、保存した値が settings に届いているか
+  isSettingsSaveReflected: boolean;
   // 変えた項目だけを渡す
   onSettingsChange: (patch: Partial<MixerSettingsInput>) => void;
   onOffsetChange: (tabId: number, offsetDb: number) => void;
@@ -74,14 +74,14 @@ export const MixerPanel = ({
   meters,
   settings,
   isSettingsReady,
-  isSettingsSaving,
+  isSettingsSaveReflected,
   onSettingsChange,
   onOffsetChange,
 }: MixerPanelProps) => {
   const disabledReasonId = useId();
   const settingsDisabled = !isSettingsReady;
   // 目標の音量のスライダーは、保存の往復を待たずに入力した値を表示する
-  const targetLevel = useDraftValue(settings.targetLevelDb, isSettingsSaving);
+  const targetLevel = useDraftValue(settings.targetLevelDb, isSettingsSaveReflected);
 
   return (
     <div className="mixer-panel">

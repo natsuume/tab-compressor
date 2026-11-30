@@ -15,8 +15,10 @@ export type UseMixerSettingsResult = {
   settings: MixerSettings;
   // storage からの初回読み込みが終わったか (失敗した場合も既定値で true になる)
   isReady: boolean;
-  // update で始めた保存のうち、終わっていないものが 1 件以上あるか (失敗した保存も、終わった時点で数えなくなる)
-  isSaving: boolean;
+  // update で始めた保存がすべて終わり、成功した保存の値が settings に届いているか。
+  // 終わっていない保存があるか、最後に成功した保存の版数 (updatedAt) に settings の版数が届いていなければ false。
+  // 失敗した保存は版数を記録しないので、保存がすべて終われば storage の値のまま true になる
+  isSaveReflected: boolean;
   // 変えたい項目だけを渡す。渡さなかった項目は storage の最新値を残し、保存時刻 (updatedAt) は update が付ける
   update: (patch: Partial<MixerSettingsInput>) => Promise<void>;
 };
@@ -31,6 +33,8 @@ export const useMixerSettings = (): UseMixerSettingsResult => {
   const [isSaving, setIsSaving] = useState(false);
   // 終わっていない保存の件数。isSaving は、この件数が 0 より大きいかを画面に伝えるための state
   const pendingSaveCountRef = useRef(0);
+  // 成功した保存のうち、最も新しい版数 (updatedAt)。保存していなければ 0
+  const [lastSavedUpdatedAt, setLastSavedUpdatedAt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -80,6 +84,7 @@ export const useMixerSettings = (): UseMixerSettingsResult => {
         updatedAt: nextMixerSettingsUpdatedAt(stored.updatedAt, Date.now()),
       };
       await saveMixerSettings(settingsToSave);
+      setLastSavedUpdatedAt((previous) => Math.max(previous, settingsToSave.updatedAt));
       return settingsToSave;
     });
     updateQueueRef.current = saved.catch(() => undefined);
@@ -93,5 +98,8 @@ export const useMixerSettings = (): UseMixerSettingsResult => {
     });
   }, []);
 
-  return { settings, isReady, isSaving, update };
+  // storage.onChanged の通知と保存の完了は、どちらが先に届くか決まっていないため、両方を確かめる
+  const isSaveReflected = !isSaving && settings.updatedAt >= lastSavedUpdatedAt;
+
+  return { settings, isReady, isSaveReflected, update };
 };
