@@ -39,7 +39,7 @@ import {
 } from './manually-disabled-tabs';
 import { getTabMediaStreamId } from './capture-stream';
 import { clearTabAutoOff, isTabAutoOff, markTabAutoOff } from './auto-off-tabs';
-import { showTabBadge, showTabErrorBadge } from './tab-badge-view';
+import { clearTabErrorBadge, showTabBadge, showTabErrorBadge } from './tab-badge-view';
 import { createToggleContextMenu, registerToggleShortcutAndMenu } from './toggle-shortcut-and-menu';
 
 // MV3 の Service Worker はアイドルで終了しメモリが揮発するため、
@@ -780,10 +780,12 @@ chrome.webNavigation.onErrorOccurred.addListener((details) => {
   void refreshTabBadgeWithLock(details.tabId);
 });
 
-// タブの音が出始めた・止まったときに、「!」のバッジを付け直す。audible は tabs 権限なしで受け取れる
+// タブの音が出始めた・止まったときに、「!」のバッジを付け直す。audible と status は tabs 権限なしで受け取れる
 // (tabs 権限で制限されるのは url・pendingUrl・title・favIconUrl)。
+// ページの読み込みが終わったとき (status が complete) にも付け直す。webNavigation のイベントが届かない
+// ナビゲーションでブラウザがバッジを消した場合の補いにする。
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.audible === undefined) return;
+  if (changeInfo.audible === undefined && changeInfo.status !== 'complete') return;
   void refreshTabBadgeWithLock(tabId);
 });
 
@@ -809,6 +811,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
 // 結果はバッジ (ON のタブの「ON」) で知らせ、失敗したら (キャプチャを始められなかったときなど)
 // 「ERR」を数秒出す。
 const toggleTab = async (tabId: number): Promise<void> => {
+  // 前の切り替えの「ERR」を表示中でも、今回の結果のバッジをすぐに出す。
+  clearTabErrorBadge(tabId);
   // no-op で終わる可能性があるので Offscreen は作成しない (メッセージのハンドラと同じ)。
   await syncMonitoredTabsIfStale();
   await withTabLock(tabId, () => withBadgeRefresh(tabId, async () => {
