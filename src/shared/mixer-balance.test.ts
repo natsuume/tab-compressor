@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  computeAutoBalanceGains,
-  computeMedian,
   computeMixerGainDb,
   estimateBalanceLevelDb,
   INITIAL_TAB_LOUDNESS_STATE,
@@ -416,103 +414,6 @@ describe('isTabSounding', () => {
   });
 });
 
-describe('computeMedian', () => {
-  it('空配列では null を返す', () => {
-    expect(computeMedian([])).toBeNull();
-  });
-
-  it('1 個ならその値を返す', () => {
-    expect(computeMedian([3])).toBe(3);
-  });
-
-  it('奇数個なら並べたときの中央の値を返す', () => {
-    expect(computeMedian([5, 1, 3])).toBe(3);
-  });
-
-  it('偶数個なら中央 2 値の平均を返す', () => {
-    expect(computeMedian([4, 1, 3, 2])).toBe(2.5);
-  });
-
-  it('文字列としてではなく数値として並べる', () => {
-    // 文字列として並べると [10, 2, 3] の順になり、中央が 2 になってしまう
-    expect(computeMedian([10, 2, 3])).toBe(3);
-  });
-
-  it('引数の配列の順序を変えない', () => {
-    const values = [5, 1, 3];
-    computeMedian(values);
-    expect(values).toEqual([5, 1, 3]);
-  });
-});
-
-describe('computeAutoBalanceGains', () => {
-  it('音が出ているタブの中央値に、各タブを寄せる補正を返す', () => {
-    const gains = computeAutoBalanceGains([
-      { tabId: 1, loudnessDb: -30, sounding: true },
-      { tabId: 2, loudnessDb: -20, sounding: true },
-      { tabId: 3, loudnessDb: -10, sounding: true },
-    ]);
-    expect(gains).toEqual(new Map([[1, 10], [2, 0], [3, -10]]));
-  });
-
-  it('音が出ていないタブと未計測のタブは、Map に含めず中央値の計算にも使わない', () => {
-    // 対象は -30 / -10 の 2 タブで中央値は -20。-40 のタブを含めると中央値は -30 になる
-    const gains = computeAutoBalanceGains([
-      { tabId: 1, loudnessDb: -30, sounding: true },
-      { tabId: 2, loudnessDb: -10, sounding: true },
-      { tabId: 3, loudnessDb: -40, sounding: false },
-      { tabId: 4, loudnessDb: null, sounding: true },
-    ]);
-    expect(gains).toEqual(new Map([[1, 10], [2, -10]]));
-  });
-
-  it('中央値との差が上限・下限 (±12 dB) を超えるタブは、上限・下限に収める', () => {
-    const raised = computeAutoBalanceGains([
-      { tabId: 1, loudnessDb: -40, sounding: true },
-      { tabId: 2, loudnessDb: -20, sounding: true },
-      { tabId: 3, loudnessDb: -20, sounding: true },
-    ]);
-    expect(raised).toEqual(new Map([[1, MIXER_CONFIG.maxAutoGainDb], [2, 0], [3, 0]]));
-
-    const lowered = computeAutoBalanceGains([
-      { tabId: 1, loudnessDb: -20, sounding: true },
-      { tabId: 2, loudnessDb: -20, sounding: true },
-      { tabId: 3, loudnessDb: 0, sounding: true },
-    ]);
-    expect(lowered).toEqual(new Map([[1, 0], [2, 0], [3, MIXER_CONFIG.minAutoGainDb]]));
-  });
-
-  it('ON のタブが無い、または対象のタブが 0 件なら空の Map を返す', () => {
-    expect(computeAutoBalanceGains([]).size).toBe(0);
-    expect(
-      computeAutoBalanceGains([
-        { tabId: 1, loudnessDb: -20, sounding: false },
-        { tabId: 2, loudnessDb: null, sounding: true },
-      ]).size,
-    ).toBe(0);
-  });
-
-  it('音が出ているタブが 1 つだけなら、空の Map を返す (前回の補正を据え置く)', () => {
-    const gains = computeAutoBalanceGains([
-      { tabId: 1, loudnessDb: -25, sounding: true },
-      { tabId: 2, loudnessDb: -10, sounding: false },
-    ]);
-    expect(gains.size).toBe(0);
-  });
-
-  it('ON のタブが 1 つだけなら、音が出ているかどうかに関わらずそのタブの補正を 0 にする', () => {
-    expect(
-      computeAutoBalanceGains([{ tabId: 1, loudnessDb: -25, sounding: true }]),
-    ).toEqual(new Map([[1, 0]]));
-    expect(
-      computeAutoBalanceGains([{ tabId: 1, loudnessDb: -25, sounding: false }]),
-    ).toEqual(new Map([[1, 0]]));
-    expect(
-      computeAutoBalanceGains([{ tabId: 1, loudnessDb: null, sounding: true }]),
-    ).toEqual(new Map([[1, 0]]));
-  });
-});
-
 describe('stepAutoBalanceGain', () => {
   // 音が出ていて、音量が -20 dB で計測済みのタブ。目標の音量は -24 dB (目標の補正は -4 dB)。
   const soundingInput = (overrides: Partial<AutoBalanceGainInput> = {}): AutoBalanceGainInput => ({
@@ -631,7 +532,7 @@ describe('自動補正の追従 (音量の計測と組み合わせた試算)', (
   });
 
   it('5 秒の静かな区間 (15 dB 小さい) の後に元の音量へ戻っても、補正は 3 dB を超えない', () => {
-    // 現行 (v0.3.0) の 2 タブの中央値への補正では、戻った時点で約 +7 dB になっていた
+    // v0.3.0 の 2 タブの中央値への補正では、戻った時点で約 +7 dB になっていた
     const trace = simulateAutoBalance(
       { state: settledAt(-20), gainDb: 0 },
       -20,

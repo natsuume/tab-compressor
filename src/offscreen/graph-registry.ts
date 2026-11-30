@@ -21,7 +21,7 @@ export type RegistryEntry = {
   mixerOffsetDb: number;
   // ミキサーが揃える音量の計測状態
   loudnessState: TabLoudnessState;
-  // 直近に算出したミキサーの自動補正 (dB)。音が出ていない間は前回値を保持する
+  // mixerGain に掛けているミキサーの自動補正 (dB)。処理ループが stepAutoBalanceGain で毎 tick 進める
   autoBalanceGainDb: number;
 };
 
@@ -141,7 +141,7 @@ export const setTabMixerOffset = (tabId: number, offsetDb: number): boolean => {
 
 // タブが別ページへ移動したときに、ミキサーの状態を始め直す。グラフが無ければ false。
 // 手動オフセットを 0 dB に、自動補正を 0 dB に戻し、音量の計測状態を初期化する。新しいページで
-// 音が出るまでは、そのタブを中央値の計算から外す (isTabSounding が false になる)。
+// 音が出るまでは、そのタブの自動補正を 0 dB のままにする (isTabSounding が false になる)。
 // GainNode への反映は処理ループが毎 tick 行うため、ここでは状態の更新のみ行う。
 export const resetTabMixer = (tabId: number): boolean => {
   const entry = entries.get(tabId);

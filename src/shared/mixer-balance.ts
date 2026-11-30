@@ -1,16 +1,18 @@
 import { updateExponentialAverage } from './auto-makeup';
 import { clampDb, meanSquareToDb } from './level-math';
 
-// ミキサー: コンプレッサー ON のタブのうち「音が出ている」タブの音量の中央値に、各タブの音量を寄せる。
-// 中央値を基準にすることで、1 つだけ極端に大きい (または小さい) タブに全体の基準が引っ張られない。
-// 比べる相手がいない間は自動補正を動かさない。ON のタブが 1 つだけなら補正を 0 に戻し、
-// 音が出ているタブが 1 つ以下の間は直前の補正を据え置く。
+// ミキサー: コンプレッサー ON の各タブの音量を、全タブ共通の目標の音量 (ミキサー設定の targetLevelDb) に寄せる。
+// 自動補正はそのタブの音量と目標の音量だけで決め、他のタブの音量・一時停止・タブの増減には依らない。
+// 他のタブの音量から基準を決めると (以前の版は音が出ているタブの中央値)、1 つのタブが大きくなったり
+// 一時停止したりしただけで、音量が変わっていないタブの補正まで上がるため。
+// 自動補正は、下げる向きにはすぐに付いていき、上げる向きは 1 秒あたり autoGainRiseDbPerSec までに抑える
+// (stepAutoBalanceGain)。音が出ていないタブは正の補正だけを 0 dB に戻す。
 // 各タブのミキサーゲイン = 自動補正 (自動追従 ON のとき) + 手動オフセット。
 // 自動追従 OFF のときは手動オフセットだけが掛かる、単純なタブ別ボリュームになる。
 // 揃える音量 (バランス基準の音量) には手動 Makeup を含めない。手動 Makeup は自動 Makeup と同じく
 // 基準に加算するオフセットなので、自動追従 ON でも「他のタブよりその dB だけ大きい・小さい」が残る。
 
-// タブの音量は 2 つの速さの指数移動平均で測る。中央値の計算に使うのは遅い平均で、普段は長い時定数で
+// タブの音量は 2 つの速さの指数移動平均で測る。自動補正に使うのは遅い平均で、普段は長い時定数で
 // 平均してコンテンツの細かな抑揚にゲインが揺れないようにする。速い平均と遅い平均の差が開いたときは
 // 音量そのものが変わった (動画の切り替え・広告・場面転換など) とみなし、遅い平均も速い時定数で
 // 追従させる (追従モード)。
@@ -35,7 +37,7 @@ import { clampDb, meanSquareToDb } from './level-math';
 
 // ミキサーの制御パラメータ。
 export type MixerConfig = {
-  // 遅い平均 (中央値の計算に使うタブの音量) の時定数 (秒)
+  // 遅い平均 (自動補正に使うタブの音量) の時定数 (秒)
   loudnessTimeConstantSec: number;
   // 速い平均の時定数 (秒)。追従モード中は、遅い平均もこの時定数で速い平均に向けて更新する
   fastLoudnessTimeConstantSec: number;
@@ -51,7 +53,7 @@ export type MixerConfig = {
   recentLoudnessTimeConstantSec: number;
   // 入力の RMS (dBFS) がこれ未満のブロックは無音として扱い、音量の平均を更新しない
   gateDb: number;
-  // 最後に音が出てからこの秒数までは「音が出ているタブ」として中央値の計算に含める
+  // 最後に音が出てからこの秒数までは「音が出ているタブ」として自動補正を更新する
   soundingHoldSec: number;
   // 自動補正の下限 (dB)
   minAutoGainDb: number;
@@ -85,7 +87,7 @@ export type CatchUpDirection = 'rising' | 'falling';
 
 // タブ 1 つ分の音量の計測状態。
 export type TabLoudnessState = {
-  // バランス基準の音量 (dB) の遅い平均。中央値の計算に使う。未計測なら null
+  // バランス基準の音量 (dB) の遅い平均。自動補正に使う。未計測なら null
   loudnessDb: number | null;
   // バランス基準の音量 (dB) の速い平均。未計測なら null
   fastLoudnessDb: number | null;
@@ -337,66 +339,12 @@ const decideCatchUp = (
   return { catchUpDirection: null, dropPendingSec };
 };
 
-// 「音が出ているタブ」か (中央値の計算に含めるか) を返す。
+// 「音が出ているタブ」か (自動補正を目標に向けて更新するか) を返す。
 // loudnessDb が計測済みで、silentSec が config.soundingHoldSec 以下なら true。
 export const isTabSounding = (
   state: TabLoudnessState,
   config: MixerConfig = MIXER_CONFIG,
 ): boolean => state.loudnessDb !== null && state.silentSec <= config.soundingHoldSec;
-
-// 中央値を返す。空配列は null。奇数個は中央の値、偶数個は中央 2 値の平均。
-// 引数の配列は並べ替えない (コピーしてから数値として並べる)。
-export const computeMedian = (values: readonly number[]): number | null => {
-  if (values.length === 0) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  if (sorted.length % 2 === 1) return sorted[middle];
-  return (sorted[middle - 1] + sorted[middle]) / 2;
-};
-
-export type AutoBalanceInput = {
-  tabId: number;
-  loudnessDb: number | null;
-  sounding: boolean;
-};
-
-// 各タブの自動補正 (dB) を tabId → 補正値の Map で返す。tabs はコンプレッサー ON の全タブ。
-// Map に含めないタブは、呼び出し側が前回値を据え置く。上から順に判定する。
-// 1. tabs が 2 件未満なら、すべてのタブに 0 を割り当てる。比べる相手のタブが存在しないので
-//    補正しない (他のタブを閉じた・OFF にした後に補正が残らないようにする)
-// 2. 対象 (sounding が true かつ loudnessDb が計測済みのタブ) が 2 件未満なら、空の Map を返す
-//    (他のタブを一時停止しても、残ったタブの音量が跳ねないようにする)
-// 3. それ以外は対象だけで中央値 M を求め、対象の各タブに
-//    clamp(M - loudnessDb, config.minAutoGainDb, config.maxAutoGainDb) を割り当てる。
-//    対象外のタブは Map に含めない
-export const computeAutoBalanceGains = (
-  tabs: readonly AutoBalanceInput[],
-  config: MixerConfig = MIXER_CONFIG,
-): Map<number, number> => {
-  const gains = new Map<number, number>();
-  if (tabs.length < 2) {
-    for (const tab of tabs) gains.set(tab.tabId, 0);
-    return gains;
-  }
-
-  const targets: { tabId: number; loudnessDb: number }[] = [];
-  for (const tab of tabs) {
-    if (tab.sounding && tab.loudnessDb !== null) {
-      targets.push({ tabId: tab.tabId, loudnessDb: tab.loudnessDb });
-    }
-  }
-  if (targets.length < 2) return gains;
-
-  const median = computeMedian(targets.map((target) => target.loudnessDb));
-  if (median === null) return gains;
-  for (const target of targets) {
-    gains.set(
-      target.tabId,
-      clampDb(median - target.loudnessDb, config.minAutoGainDb, config.maxAutoGainDb),
-    );
-  }
-  return gains;
-};
 
 export type AutoBalanceGainInput = {
   // 前回の tick までの自動補正 (dB)
@@ -424,8 +372,18 @@ export type AutoBalanceGainInput = {
 // 上限の速さで上がっていく。
 export const stepAutoBalanceGain = (
   input: AutoBalanceGainInput,
-  _config: MixerConfig = MIXER_CONFIG,
-): number => input.gainDb;
+  config: MixerConfig = MIXER_CONFIG,
+): number => {
+  const { gainDb, loudnessDb, sounding, targetLevelDb, dtSec } = input;
+  if (!sounding || loudnessDb === null) return Math.min(gainDb, 0);
+  const targetGainDb = clampDb(
+    targetLevelDb - loudnessDb,
+    config.minAutoGainDb,
+    config.maxAutoGainDb,
+  );
+  if (targetGainDb <= gainDb) return targetGainDb;
+  return Math.min(targetGainDb, gainDb + config.autoGainRiseDbPerSec * dtSec);
+};
 
 export type BalanceLevelInput = {
   // compressor 出力 (makeupGain 手前) の平均二乗

@@ -17,7 +17,7 @@ export const PARAM_SMOOTHING_TIME_CONSTANT = 0.02;
 export const AUTO_MAKEUP_APPLY_SMOOTHING_SEC = 0.1;
 
 // ミキサーのゲインを GainNode に反映するときの時定数 (秒)。
-// 音が出ているタブが増減して中央値が変わったときの、ゲインの段差を均す。
+// 自動補正が下げる向きにすぐ移ったときや、手動オフセットを動かしたときの、ゲインの段差を均す。
 // 音量の変化への追従の遅れに直列で加わるため、段差を均せる範囲で短くする。
 export const MIXER_APPLY_SMOOTHING_SEC = 0.2;
 

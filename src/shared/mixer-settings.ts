@@ -1,3 +1,5 @@
+import { clampDb } from './level-math';
+
 // 全タブ共通のミキサー設定。chrome.storage.local に保存し、ブラウザ再起動後も保持する。
 // autoBalance=true のとき、コンプレッサー ON の各タブの音量を、目標の音量 (targetLevelDb) に
 // 自動で寄せる。false のときは各タブの手動オフセットだけを掛ける。
@@ -39,6 +41,7 @@ export const normalizeMixerSettings = (raw: unknown): MixerSettings => {
   if (typeof raw !== 'object' || raw === null) return DEFAULT_MIXER_SETTINGS;
   const autoBalance = 'autoBalance' in raw ? raw.autoBalance : undefined;
   const resetOnPageChange = 'resetOnPageChange' in raw ? raw.resetOnPageChange : undefined;
+  const targetLevelDb = 'targetLevelDb' in raw ? raw.targetLevelDb : undefined;
   const updatedAt = 'updatedAt' in raw ? raw.updatedAt : undefined;
   return {
     autoBalance:
@@ -47,8 +50,10 @@ export const normalizeMixerSettings = (raw: unknown): MixerSettings => {
       typeof resetOnPageChange === 'boolean'
         ? resetOnPageChange
         : DEFAULT_MIXER_SETTINGS.resetOnPageChange,
-    // 骨格: 保存値を読まず既定値を返す (Phase B で上記の契約どおりに読む)
-    targetLevelDb: DEFAULT_MIXER_SETTINGS.targetLevelDb,
+    targetLevelDb:
+      typeof targetLevelDb === 'number' && Number.isFinite(targetLevelDb)
+        ? clampDb(targetLevelDb, MIXER_TARGET_LEVEL_RANGE.min, MIXER_TARGET_LEVEL_RANGE.max)
+        : DEFAULT_MIXER_SETTINGS.targetLevelDb,
     updatedAt:
       typeof updatedAt === 'number' && Number.isFinite(updatedAt) && updatedAt >= 0
         ? updatedAt
