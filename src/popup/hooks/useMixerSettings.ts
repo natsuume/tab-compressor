@@ -57,10 +57,13 @@ export const useMixerSettings = (): UseMixerSettingsResult => {
 
   // update の読み込み→保存を 1 件ずつ順に行うための待ち行列。2 つの設定を続けて切り替えたときに、
   // 後の保存が先の保存の前に読んだ値で、先に変えた設定を上書きしないようにする。
+  // 待ち行列に入れるのは保存までで、SW へのメッセージは保存の後に待ち行列の外で送る。メッセージの往復
+  // (SW の起動と Offscreen への転送を含む) を待つと、その間に popup を閉じたときに後の保存が実行されない。
+  // Offscreen は版数の新しい方だけを採るので、メッセージの届く順が前後しても最新の設定が残る。
   const updateQueueRef = useRef<Promise<unknown>>(Promise.resolve());
 
   const update = useCallback((patch: Partial<MixerSettingsInput>): Promise<void> => {
-    const run = updateQueueRef.current.then(async () => {
+    const saved = updateQueueRef.current.then(async () => {
       // 変えない項目と版数は、画面の state ではなく storage の最新値から決める
       // (別の popup が先に保存している場合も、その値を残して版数をそれより大きくするため)。
       const stored = await loadMixerSettings();
@@ -70,11 +73,13 @@ export const useMixerSettings = (): UseMixerSettingsResult => {
         updatedAt: nextMixerSettingsUpdatedAt(stored.updatedAt, Date.now()),
       };
       await saveMixerSettings(settingsToSave);
+      return settingsToSave;
+    });
+    updateQueueRef.current = saved.catch(() => undefined);
+    return saved.then(async (settingsToSave) => {
       const message: Msg = { type: 'UPDATE_MIXER_SETTINGS', settings: settingsToSave };
       await chrome.runtime.sendMessage(message);
     });
-    updateQueueRef.current = run.catch(() => undefined);
-    return run;
   }, []);
 
   return { settings, isReady, update };
