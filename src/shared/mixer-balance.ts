@@ -129,14 +129,17 @@ export type TabLoudnessMeasurement = {
   inputDb: number;
   // 今回のブロックのバランス基準の音量 (dBFS)。compressor 出力が 0 で計測できなければ null
   balanceLevelDb: number | null;
-  // 前回の計測からの経過秒
+  // 前回の計測からの経過秒。平均の更新に使う (呼び出し側が上限を設けている)
   dtSec: number;
+  // 前回の計測からの実際の経過秒 (上限なし)。無音の経過秒 (silentSec) にだけ使う。省略時は dtSec。
+  // タイマーが間引かれて tick の間隔が空いたときも、無音が続いた時間を実際の時間で数えるため
+  wallClockDtSec?: number;
 };
 
 // 計測値 1 ブロック分でタブの音量の状態を更新し、新しい状態オブジェクトを返す (引数は変更しない)。
 // どの場合も elapsedSec に dtSec を足す。そのうえで上から順に判定する。
 // 1. 足した後の elapsedSec が config.warmupSec 未満なら、それ以外のフィールドは据え置く
-// 2. inputDb が config.gateDb 未満なら、silentSec に dtSec を足す。足した後の silentSec が
+// 2. inputDb が config.gateDb 未満なら、silentSec に wallClockDtSec (省略時は dtSec) を足す。足した後の silentSec が
 //    config.soundingHoldSec を超えたら catchUpDirection を null、dropPendingSec を 0 に戻し、
 //    fastLoudnessDb と recentLoudnessDb を loudnessDb、fastInputLoudnessDb と recentInputLoudnessDb を
 //    inputLoudnessDb の値にする。それ以外のフィールドは据え置く
@@ -154,13 +157,13 @@ export const stepTabLoudness = (
   measurement: TabLoudnessMeasurement,
   config: MixerConfig = MIXER_CONFIG,
 ): TabLoudnessState => {
-  const { inputDb, balanceLevelDb, dtSec } = measurement;
+  const { inputDb, balanceLevelDb, dtSec, wallClockDtSec = dtSec } = measurement;
   const elapsedSec = state.elapsedSec + dtSec;
   if (elapsedSec < config.warmupSec) {
     return { ...state, elapsedSec };
   }
   if (inputDb < config.gateDb) {
-    const silentSec = state.silentSec + dtSec;
+    const silentSec = state.silentSec + wallClockDtSec;
     if (silentSec > config.soundingHoldSec) {
       return {
         ...state,

@@ -26,9 +26,9 @@ export const MIXER_APPLY_SMOOTHING_SEC = 0.2;
 // 再開した直後の音に残らないようにする。
 export const MIXER_SILENT_APPLY_SMOOTHING_SEC = 0.02;
 
-// MIXER_SILENT_APPLY_SMOOTHING_SEC を使うのは、入力の RMS がこの値 (dBFS) 未満のときだけにする。
-// ミキサーのゲート (-50 dBFS) を下回っていても聞こえる小さな音では、ゲインの段差が聞こえるため。
-// 一時停止中の入力は 0 で、DB_FLOOR (-100 dBFS) になる。
-export const MIXER_SILENT_INPUT_DB = -80;
+// MIXER_SILENT_APPLY_SMOOTHING_SEC を使うのは、出力の RMS がこの値 (dBFS) 未満のときだけにする。
+// ミキサーのゲート (-50 dBFS) を下回る入力でも、Makeup などで持ち上げた出力が聞こえる大きさなら、
+// ゲインの段差が聞こえるため。一時停止中の出力は 0 で、DB_FLOOR (-100 dBFS) になる。
+export const MIXER_INAUDIBLE_OUTPUT_DB = -80;
 
 export const DB_FLOOR = -100;

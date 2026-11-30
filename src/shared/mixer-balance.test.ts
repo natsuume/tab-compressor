@@ -107,6 +107,20 @@ describe('stepTabLoudness', () => {
     expect(next.silentSec).toBeCloseTo(1.1);
   });
 
+  it('無音の経過秒は、渡されていれば上限の無い実際の経過秒 (wallClockDtSec) で数える', () => {
+    // タイマーが間引かれ、平均に使う経過秒は 0.5 秒に抑えられているが、実際には 2 秒経っている
+    const state = settledState(-24, { silentSec: 1.5 });
+    const next = stepTabLoudness(state, {
+      inputDb: -60,
+      balanceLevelDb: null,
+      dtSec: 0.5,
+      wallClockDtSec: 2,
+    });
+    expect(next.silentSec).toBeCloseTo(3.5);
+    expect(isTabSounding(next)).toBe(false);
+    expect(next.elapsedSec).toBeCloseTo(10.5);
+  });
+
   it('無音が保持時間 (3 秒) を超えたら、追従モードと保留をやめ、速い平均と直近の音量を遅い平均の値に戻す (遅い平均は据え置く)', () => {
     const rising = settledState(-24, {
       fastLoudnessDb: -18,

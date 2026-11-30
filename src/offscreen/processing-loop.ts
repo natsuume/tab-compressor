@@ -16,17 +16,19 @@ const NO_MIXER_RESULT: MixerTickResult = { mixerAutoDb: null, mixerGainDb: null 
 let timerId: number | null = null;
 let lastTickMs: number | null = null;
 
-// 前回 tick からの経過秒。初回は tick 間隔の公称値を使う。
-const computeTickDtSec = (nowMs: number): number => {
+// 前回 tick からの実際の経過秒。初回は tick 間隔の公称値を使う。
+const computeWallClockDtSec = (nowMs: number): number => {
   if (lastTickMs === null) return METER_INTERVAL_MS / 1000;
-  return Math.min((nowMs - lastTickMs) / 1000, MAX_TICK_DT_SEC);
+  return (nowMs - lastTickMs) / 1000;
 };
 
 // 各タブのレベルを計測して自動 Makeup を更新し、全タブ分のミキサーを更新してから、
 // メーター値をまとめて配信する。ミキサーは自動 Makeup の結果を使うので、その後に処理する。
 const tick = (): void => {
   const nowMs = performance.now();
-  const dtSec = computeTickDtSec(nowMs);
+  const wallClockDtSec = computeWallClockDtSec(nowMs);
+  // 平均の更新に使う経過秒は MAX_TICK_DT_SEC で抑える。無音が続いた時間はミキサーが実際の経過秒で数える
+  const dtSec = Math.min(wallClockDtSec, MAX_TICK_DT_SEC);
   lastTickMs = nowMs;
 
   const mixerInputs: MixerTickInput[] = [];
@@ -41,7 +43,7 @@ const tick = (): void => {
     );
     mixerInputs.push({ entry, levels, autoMakeupDb });
   }
-  const mixerResults = runMixerTick(mixerInputs, dtSec);
+  const mixerResults = runMixerTick(mixerInputs, dtSec, wallClockDtSec);
 
   const samples: MeterSample[] = mixerInputs.map(({ entry, levels, autoMakeupDb }) => {
     const mixer = mixerResults.get(entry.tabId) ?? NO_MIXER_RESULT;

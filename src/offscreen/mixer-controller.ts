@@ -1,8 +1,8 @@
 import { estimateAutoMakeupCompensationDb } from '@/shared/compressor-curve';
 import {
   MIXER_APPLY_SMOOTHING_SEC,
+  MIXER_INAUDIBLE_OUTPUT_DB,
   MIXER_SILENT_APPLY_SMOOTHING_SEC,
-  MIXER_SILENT_INPUT_DB,
 } from '@/shared/constants';
 import { meanSquareToDb } from '@/shared/level-math';
 import {
@@ -57,9 +57,12 @@ const BYPASS_RESULT: MixerTickResult = { mixerAutoDb: null, mixerGainDb: null };
 // 自動追従 OFF の間も 1 は続け、ON に戻したときにすぐ補正を始められるようにする。2 は行わず、
 // 自動補正を 0 dB に保つ。OFF の間も補正を進めておくと、ON にした時点で溜まった正の補正が
 // 上げる向きの速さの上限を経ずに掛かるため。
+// dtSec は平均の更新と補正の上げる速さに使う上限付きの経過秒、wallClockDtSec は無音が続いた時間を
+// 数えるための実際の経過秒。
 export const runMixerTick = (
   inputs: readonly MixerTickInput[],
   dtSec: number,
+  wallClockDtSec: number,
 ): Map<number, MixerTickResult> => {
   const { autoBalance, targetLevelDb } = mixerSettings;
   const enabledInputs = inputs.filter(({ entry }) => entry.graph.enabled);
@@ -71,8 +74,12 @@ export const runMixerTick = (
       staticCompensationDb: estimateAutoMakeupCompensationDb(entry.params),
       autoMakeupDb,
     });
-    const inputDb = meanSquareToDb(levels.inputMeanSquare);
-    entry.loudnessState = stepTabLoudness(entry.loudnessState, { inputDb, balanceLevelDb, dtSec });
+    entry.loudnessState = stepTabLoudness(entry.loudnessState, {
+      inputDb: meanSquareToDb(levels.inputMeanSquare),
+      balanceLevelDb,
+      dtSec,
+      wallClockDtSec,
+    });
     const sounding = isTabSounding(entry.loudnessState);
     entry.autoBalanceGainDb = autoBalance
       ? stepAutoBalanceGain({
@@ -88,12 +95,15 @@ export const runMixerTick = (
       entry.mixerOffsetDb,
       autoBalance,
     );
-    // 計測済みのタブで無音が続き、入力が実質的に無音の間は段差が聞こえないので、短い時定数で反映する。
+    // 計測済みのタブで無音が続き、出力も実質的に無音の間は段差が聞こえないので、短い時定数で反映する。
     // 一時停止中に外した正の補正が、時定数の分だけ GainNode に残ったまま再開の音に掛からないようにする。
     // 未計測のタブ (ON にした直後や、別ページへの移動でリセットした直後) と、ゲートは下回っていても
-    // 聞こえる小さな音が続いているタブは、通常の時定数のままにする。
+    // 聞こえる音が出力されているタブは、通常の時定数のままにする。出力で判定するのは、入力が小さくても
+    // Makeup・オフセット・自動補正を重ねると聞こえる大きさになりうるため。
     const inaudible =
-      !sounding && entry.loudnessState.loudnessDb !== null && inputDb < MIXER_SILENT_INPUT_DB;
+      !sounding
+      && entry.loudnessState.loudnessDb !== null
+      && meanSquareToDb(levels.outputMeanSquare) < MIXER_INAUDIBLE_OUTPUT_DB;
     setMixerGainDb(
       entry.graph,
       mixerGainDb,
