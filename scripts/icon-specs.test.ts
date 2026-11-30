@@ -27,53 +27,37 @@ describe('iconFileName', () => {
 describe('placeOnCanvas', () => {
   const source = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128"/></svg>';
 
+  // image 要素の href に埋め込んだ SVG を取り出す
+  const embeddedSvg = (placed: string): string => {
+    const href = /href="data:image\/svg\+xml,([^"]*)"/.exec(placed)?.[1];
+    if (href === undefined) throw new Error('image 要素の href が見つかりません');
+    return decodeURIComponent(href);
+  };
+
   it('外側の SVG をキャンバスの大きさにする', () => {
     const placed = placeOnCanvas(source, 128, 96);
     expect(placed).toMatch(/^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" width="128" height="128" viewBox="0 0 128 128">/);
   });
 
-  it('図柄を元の viewBox のまま、中央に artSize の大きさで置く', () => {
-    const placed = placeOnCanvas(source, 128, 96);
-    expect(placed).toContain('<svg x="16" y="16" width="96" height="96" viewBox="0 0 128 128">');
+  it('図柄を中央に artSize の大きさで置く', () => {
+    expect(placeOnCanvas(source, 128, 96)).toContain('<image x="16" y="16" width="96" height="96" href="data:image/svg+xml,');
   });
 
-  it('元の SVG の中身をそのまま含める', () => {
-    const placed = placeOnCanvas(source, 32, 32);
-    expect(placed).toContain('<svg x="0" y="0" width="32" height="32" viewBox="0 0 128 128"><rect width="128" height="128"/></svg></svg>');
+  it('キャンバスと図柄が同じ大きさなら余白を付けない', () => {
+    expect(placeOnCanvas(source, 32, 32)).toContain('<image x="0" y="0" width="32" height="32" href=');
   });
 
-  it('元の viewBox が 16px 用の大きさでも、その viewBox を引き継ぐ', () => {
-    const small = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16"/></svg>';
-    expect(placeOnCanvas(small, 16, 16)).toContain('viewBox="0 0 16 16"><rect width="16" height="16"/>');
+  it('元の SVG を書き換えずにそのまま埋め込む', () => {
+    expect(embeddedSvg(placeOnCanvas(source, 128, 96))).toBe(source);
   });
 
-  it('ルート要素の前後の改行や空白を許容する', () => {
-    const placed = placeOnCanvas(`\n${source}\n`, 48, 48);
-    expect(placed).toContain('<rect width="128" height="128"/></svg></svg>');
+  it('XML 宣言やコメント、ルート要素の属性、日本語を含む SVG もそのまま埋め込む', () => {
+    const exported = '<?xml version="1.0" encoding="UTF-8"?>\n<!-- 書き出し -->\n<svg xmlns="http://www.w3.org/2000/svg" data-note="a > b" viewBox="0 0 16 16" fill="#ff0000"><rect/></svg>';
+    expect(embeddedSvg(placeOnCanvas(exported, 16, 16))).toBe(exported);
   });
 
-  it('配置のために決め直す属性以外のルートの属性を、内側の svg に引き継ぐ', () => {
-    const withAttributes = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 128 128" width="512" height="512" fill="none"><rect/></svg>';
-    const placed = placeOnCanvas(withAttributes, 128, 96);
-    expect(placed).toContain('<svg x="16" y="16" width="96" height="96" viewBox="0 0 128 128" xmlns:xlink="http://www.w3.org/1999/xlink" fill="none"><rect/>');
-    expect(placed).not.toContain('512');
-  });
-
-  it('単一引用符で書いた viewBox も読み取る', () => {
-    const singleQuoted = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect/></svg>";
-    expect(placeOnCanvas(singleQuoted, 16, 16)).toContain('<svg x="0" y="0" width="16" height="16" viewBox="0 0 16 16"><rect/>');
-  });
-
-  it('viewBox が空の場合はエラーにする', () => {
-    expect(() => placeOnCanvas('<svg xmlns="http://www.w3.org/2000/svg" viewBox=""><rect/></svg>', 128, 96)).toThrow('viewBox');
-  });
-
-  it('ルート要素に viewBox が無い場合はエラーにする', () => {
-    const withoutViewBox = '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"><rect/></svg>';
-    expect(() => placeOnCanvas(withoutViewBox, 128, 96)).toThrow('viewBox');
-  });
-
-  it('svg 要素で始まらない文字列はエラーにする', () => {
-    expect(() => placeOnCanvas('<g/>', 128, 96)).toThrow();
+  it('埋め込んだ SVG の引用符と山括弧を属性値の中で使える形にする', () => {
+    const href = /href="([^"]*)"/.exec(placeOnCanvas(source, 128, 96))?.[1] ?? '';
+    expect(href).not.toMatch(/[<>"]/);
   });
 });
