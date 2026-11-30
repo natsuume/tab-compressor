@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
-    "test": "vitest run"
+    "test": "vitest run",
+    "icons": "node scripts/generate-icons.ts"
   },
   "packageManager": "pnpm@10.33.0",
   "dependencies": {
