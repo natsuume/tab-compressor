@@ -15,26 +15,33 @@ export const TOGGLE_COMMAND_NAME = 'toggle-compressor';
 const TOGGLE_MENU_ID = 'toggle-compressor';
 const TOGGLE_MENU_TITLE = 'このタブのコンプレッサーを ON / OFF';
 
+const warnLastError = (label: string): void => {
+  const err = chrome.runtime.lastError;
+  if (err !== undefined) console.warn(`[tab-volume-balancer] ${label}`, err.message);
+};
+
 // runtime.onInstalled と runtime.onStartup で呼び、右クリックメニューの項目を作り直す。
 // 同じ id の項目が残っていると create がエラーになるので、先にすべて消す。
+// contextMenus の Promise 形式は Chrome 123 以降なので、最低バージョン (116) でも動くコールバック形式で呼ぶ。
+// メニューが作れなくても、呼び出し元 (起動時の後片付けなど) を止めないよう、例外は投げずログだけ出す。
 export const createToggleContextMenu = (): void => {
-  void chrome.contextMenus.removeAll().then(() => {
-    chrome.contextMenus.create(
-      {
-        id: TOGGLE_MENU_ID,
-        title: TOGGLE_MENU_TITLE,
-        contexts: ['page', 'frame', 'video', 'audio'],
-      },
-      () => {
-        const err = chrome.runtime.lastError;
-        if (err !== undefined) {
-          console.warn('[tab-volume-balancer] context menu create failed', err.message);
-        }
-      },
-    );
-  }).catch((err: unknown) => {
+  try {
+    chrome.contextMenus.removeAll(() => {
+      warnLastError('context menu reset failed');
+      chrome.contextMenus.create(
+        {
+          id: TOGGLE_MENU_ID,
+          title: TOGGLE_MENU_TITLE,
+          contexts: ['page', 'frame', 'video', 'audio'],
+        },
+        () => {
+          warnLastError('context menu create failed');
+        },
+      );
+    });
+  } catch (err) {
     console.warn('[tab-volume-balancer] context menu reset failed', err);
-  });
+  }
 };
 
 // onCommand の tab は省略されることがある。そのときは、ショートカットを受け取った

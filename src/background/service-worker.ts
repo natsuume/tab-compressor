@@ -6,7 +6,7 @@ import {
   type Msg,
 } from '@/shared/messages';
 import { MONITOR_PORT_PREFIX } from '@/shared/constants';
-import { tabStorageKey, type TabState } from '@/shared/tab-state';
+import { parseTabStorageKey, tabStorageKey, type TabState } from '@/shared/tab-state';
 import { normalizeCompressorParams, type CompressorParams } from '@/shared/compressor-params';
 import { DEFAULT_PRESET, DEFAULT_PRESET_ID } from '@/shared/presets';
 import { loadUserPresets, USER_PRESETS_STORAGE_KEY } from '@/shared/user-presets';
@@ -780,7 +780,18 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
 });
 
 // 自動有効化の設定と My Presets が変わると、「!」を出すタブ (自動有効化の対象のタブ) が変わる。
+// また、popup はスライダーやプリセットの操作で TabState を直接 session に保存する。未操作のタブで
+// TabState ができると自動有効化の対象から外れるので、そのタブのバッジも付け直す
+// (Service Worker 自身の保存でも呼ばれるが、ロックの後で付け直すだけなので害はない)。
+// タブを閉じて TabState が消えたときは、付け直すバッジが無いので何もしない。
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'session') {
+    for (const [key, change] of Object.entries(changes)) {
+      const tabId = parseTabStorageKey(key);
+      if (tabId !== null && change.newValue !== undefined) void refreshTabBadgeWithLock(tabId);
+    }
+    return;
+  }
   if (area !== 'local') return;
   if (!(AUTO_ENABLE_SETTINGS_STORAGE_KEY in changes) && !(USER_PRESETS_STORAGE_KEY in changes)) return;
   void refreshAudibleTabBadges();
