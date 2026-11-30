@@ -30,7 +30,11 @@ export const iconFileName = (size: number): string => `icon-${size}.png`;
 
 // ルート要素 (前後の空白は許容) の属性と中身を取り出す。中身は最後の </svg> の手前まで
 const ROOT_SVG_PATTERN = /^\s*<svg\b([^>]*)>([\s\S]*)<\/svg>\s*$/;
-const VIEW_BOX_PATTERN = /\bviewBox="([^"]+)"/;
+// 属性 1 つ分 (名前="値" または 名前='値')
+const ATTRIBUTE_PATTERN = /([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+// 配置のために決め直すルートの属性。これ以外 (fill などの子要素に継承される表示属性や、
+// xmlns:xlink などの名前空間の宣言) は、見た目を変えないよう内側の svg にそのまま引き継ぐ
+const REPLACED_ROOT_ATTRIBUTES: ReadonlySet<string> = new Set(['xmlns', 'x', 'y', 'width', 'height', 'viewBox']);
 
 // 図柄の SVG を、一辺 canvasSize の透明なキャンバスの中央に一辺 artSize で配置した SVG を返す。
 // 返す SVG の width / height は canvasSize なので、そのまま canvasSize px の PNG に変換できる。
@@ -41,12 +45,19 @@ export const placeOnCanvas = (svg: string, canvasSize: number, artSize: number):
     throw new Error('SVG のルート要素 (<svg>...</svg>) が見つかりません');
   }
   const [, rootAttributes = '', content = ''] = root;
-  const viewBox = VIEW_BOX_PATTERN.exec(rootAttributes)?.[1];
-  if (viewBox === undefined) {
+  const attributes = [...rootAttributes.matchAll(ATTRIBUTE_PATTERN)].map(([source = '', name = '', doubleQuoted, singleQuoted]) => (
+    { source, name, value: doubleQuoted ?? singleQuoted ?? '' }
+  ));
+  const viewBox = attributes.find((attribute) => attribute.name === 'viewBox')?.value;
+  if (viewBox === undefined || viewBox.trim() === '') {
     throw new Error('SVG のルート要素に viewBox がありません');
   }
+  const inheritedAttributes = attributes
+    .filter((attribute) => !REPLACED_ROOT_ATTRIBUTES.has(attribute.name))
+    .map((attribute) => ` ${attribute.source}`)
+    .join('');
   const offset = (canvasSize - artSize) / 2;
   // 外側の svg がキャンバス、内側の svg が図柄の配置先。内側の viewBox で元の座標系を artSize に縮小する
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${canvasSize}" height="${canvasSize}" viewBox="0 0 ${canvasSize} ${canvasSize}">`
-    + `<svg x="${offset}" y="${offset}" width="${artSize}" height="${artSize}" viewBox="${viewBox}">${content}</svg></svg>`;
+    + `<svg x="${offset}" y="${offset}" width="${artSize}" height="${artSize}" viewBox="${viewBox}"${inheritedAttributes}>${content}</svg></svg>`;
 };

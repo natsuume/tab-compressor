@@ -52,6 +52,22 @@ describe('placeOnCanvas', () => {
     expect(placed).toContain('<rect width="128" height="128"/></svg></svg>');
   });
 
+  it('配置のために決め直す属性以外のルートの属性を、内側の svg に引き継ぐ', () => {
+    const withAttributes = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 128 128" width="512" height="512" fill="none"><rect/></svg>';
+    const placed = placeOnCanvas(withAttributes, 128, 96);
+    expect(placed).toContain('<svg x="16" y="16" width="96" height="96" viewBox="0 0 128 128" xmlns:xlink="http://www.w3.org/1999/xlink" fill="none"><rect/>');
+    expect(placed).not.toContain('512');
+  });
+
+  it('単一引用符で書いた viewBox も読み取る', () => {
+    const singleQuoted = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect/></svg>";
+    expect(placeOnCanvas(singleQuoted, 16, 16)).toContain('<svg x="0" y="0" width="16" height="16" viewBox="0 0 16 16"><rect/>');
+  });
+
+  it('viewBox が空の場合はエラーにする', () => {
+    expect(() => placeOnCanvas('<svg xmlns="http://www.w3.org/2000/svg" viewBox=""><rect/></svg>', 128, 96)).toThrow('viewBox');
+  });
+
   it('ルート要素に viewBox が無い場合はエラーにする', () => {
     const withoutViewBox = '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"><rect/></svg>';
     expect(() => placeOnCanvas(withoutViewBox, 128, 96)).toThrow('viewBox');
