@@ -191,7 +191,7 @@ const loadAutoEnableStateForUntouchedTab = async (
     ]);
     return decideAutoEnableState(prev, wasManuallyDisabled, settings, userPresets);
   } catch (err) {
-    console.warn('[tab-compressor] auto-enable settings load failed', err);
+    console.warn('[tab-volume-balancer] auto-enable settings load failed', err);
     return null;
   }
 };
@@ -206,7 +206,7 @@ const loadMixerStreamState = async (tabId: number): Promise<MixerStreamState> =>
     ]);
     return { offsetDb, settings };
   } catch (err) {
-    console.warn('[tab-compressor] mixer state load failed', err);
+    console.warn('[tab-volume-balancer] mixer state load failed', err);
     return { offsetDb: 0, settings: DEFAULT_MIXER_SETTINGS };
   }
 };
@@ -224,7 +224,7 @@ const recordTabTitle = async (tabId: number): Promise<void> => {
       await saveTabTitle(tabId, tab.title);
     }
   } catch (err) {
-    console.warn('[tab-compressor] tab title record failed', err);
+    console.warn('[tab-volume-balancer] tab title record failed', err);
   }
 };
 
@@ -244,7 +244,7 @@ const readTabPageUrl = async (tabId: number): Promise<string | null> => {
     const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 });
     return frame?.url ?? null;
   } catch (err) {
-    console.warn('[tab-compressor] tab page url read failed', err);
+    console.warn('[tab-volume-balancer] tab page url read failed', err);
     return null;
   }
 };
@@ -260,7 +260,7 @@ const recordTabPageUrl = async (tabId: number, url: string | null): Promise<void
       await saveTabPageUrl(tabId, url);
     }
   } catch (err) {
-    console.warn('[tab-compressor] tab page url record failed', err);
+    console.warn('[tab-volume-balancer] tab page url record failed', err);
   }
 };
 
@@ -336,7 +336,7 @@ const tryDestroyGraph = async (tabId: number): Promise<boolean> => {
     return true;
   } catch (err) {
     if (err instanceof OffscreenNoGraphError) return true;
-    console.warn('[tab-compressor] DESTROY_GRAPH failed', err);
+    console.warn('[tab-volume-balancer] DESTROY_GRAPH failed', err);
     return false;
   }
 };
@@ -402,7 +402,7 @@ const resetMixerOffsetIfPageChanged = async (tabId: number): Promise<void> => {
     await saveMixerOffsetDb(tabId, 0);
     await saveTabPageUrl(tabId, frame.url);
   } catch (err) {
-    console.warn('[tab-compressor] mixer offset reset on auto-off failed', err);
+    console.warn('[tab-volume-balancer] mixer offset reset on auto-off failed', err);
   }
 };
 
@@ -463,7 +463,7 @@ chrome.runtime.onConnect.addListener((port) => {
       await syncMonitoredTabsIfStale();
       await withTabLock(tabId, () => stopMonitoringIfBypass(tabId));
     })().catch((err: unknown) => {
-      console.warn('[tab-compressor] stop monitor on popup disconnect failed', err);
+      console.warn('[tab-volume-balancer] stop monitor on popup disconnect failed', err);
     });
   });
 });
@@ -509,7 +509,7 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
           try {
             await attachOrToggleGraph(raw.tabId, prev.params, true);
           } catch (err) {
-            console.warn('[tab-compressor] reattach after GRAPH_LOST failed', err);
+            console.warn('[tab-volume-balancer] reattach after GRAPH_LOST failed', err);
             await demoteToOffAndCleanup(raw.tabId);
           }
         });
@@ -686,7 +686,7 @@ const handleMainFrameNavigation = (
   void withTabLock(details.tabId, () =>
     handleEnabledTabNavigation(details.tabId, details.url),
   ).catch((err: unknown) => {
-    console.warn('[tab-compressor] mixer reset on page change failed', err);
+    console.warn('[tab-volume-balancer] mixer reset on page change failed', err);
   });
 };
 

@@ -1,7 +1,7 @@
 export const METER_HZ = 30;
 export const METER_INTERVAL_MS = Math.round(1000 / METER_HZ);
 
-export const BROADCAST_CHANNEL_METERS = 'tab-compressor/meters';
+export const BROADCAST_CHANNEL_METERS = 'tab-volume-balancer/meters';
 
 // popup 生存検知用 Port の名前接頭辞。`monitor:<tabId>` 形式で接続する。
 export const MONITOR_PORT_PREFIX = 'monitor:';

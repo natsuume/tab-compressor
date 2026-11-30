@@ -1,7 +1,7 @@
 {
-  "name": "tab-compressor",
+  "name": "tab-volume-balancer",
   "version": "0.4.0",
-  "description": "タブ単位で音声コンプレッサーを適用する Chrome 拡張",
+  "description": "タブ単位で大きすぎる音を抑え、複数タブの音量を揃える Chrome 拡張",
   "private": true,
   "type": "module",
   "scripts": {

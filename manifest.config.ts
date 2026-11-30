@@ -3,13 +3,13 @@ import pkg from './package.json' with { type: 'json' };
 
 export default defineManifest({
   manifest_version: 3,
-  name: 'Tab Compressor',
-  description: 'タブ単位でコンプレッサーを適用し、配信動画などの絶叫音声の上限を抑える',
+  name: 'Tab Volume Balancer',
+  description: 'タブ単位のコンプレッサーで配信者の絶叫などの大きすぎる音を抑え、ミキサーで複数タブの音量を揃える',
   version: pkg.version,
   minimum_chrome_version: '116',
   action: {
     default_popup: 'src/popup/popup.html',
-    default_title: 'Tab Compressor',
+    default_title: 'Tab Volume Balancer',
   },
   background: {
     service_worker: 'src/background/service-worker.ts',

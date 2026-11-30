@@ -129,7 +129,7 @@ export const App = () => {
   return (
     <div className="app">
       <header className="app__header">
-        <h1 className="app__title">Tab Compressor</h1>
+        <h1 className="app__title">Tab Volume Balancer</h1>
         <PowerToggle
           enabled={state.enabled}
           disabled={tabId === null || !isReady}
