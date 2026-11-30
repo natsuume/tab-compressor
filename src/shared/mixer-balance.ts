@@ -57,6 +57,8 @@ export type MixerConfig = {
   minAutoGainDb: number;
   // 自動補正の上限 (dB)
   maxAutoGainDb: number;
+  // 自動補正を上げる向きの速さの上限 (dB/秒)。下げる向きには上限を設けない
+  autoGainRiseDbPerSec: number;
   // 状態を初期化してからこの秒数までのブロックは平均に使わない。コンプレッサーを ON にした直後は
   // compressor 出力側の AnalyserNode の窓 (2048 サンプル) がまだ新しい音で埋まっておらず、
   // 実際より低い値を平均の初期値にしてしまうため
@@ -74,6 +76,7 @@ export const MIXER_CONFIG: MixerConfig = {
   soundingHoldSec: 3,
   minAutoGainDb: -12,
   maxAutoGainDb: 12,
+  autoGainRiseDbPerSec: 0.5,
   warmupSec: 0.2,
 };
 
@@ -394,6 +397,35 @@ export const computeAutoBalanceGains = (
   }
   return gains;
 };
+
+export type AutoBalanceGainInput = {
+  // 前回の tick までの自動補正 (dB)
+  gainDb: number;
+  // タブの音量 (stepTabLoudness の遅い平均)。未計測なら null
+  loudnessDb: number | null;
+  // 音が出ているタブか (isTabSounding の結果)
+  sounding: boolean;
+  // 目標の音量 (dBFS)。ミキサー設定の targetLevelDb
+  targetLevelDb: number;
+  // 前回の tick からの経過秒
+  dtSec: number;
+};
+
+// タブ 1 つ分の自動補正を 1 tick 分進めた値 (dB) を返す。補正はそのタブの音量と目標の音量だけで決まり、
+// 他のタブの音量・一時停止・タブの増減には影響されない。上から順に判定する。
+// 1. sounding が false、または loudnessDb が null なら、正の補正だけを 0 に戻し (Math.min(gainDb, 0))、
+//    負の補正は据え置く。一時停止の後に大きい音で再開したときに、据え置いた正の補正で大きすぎる音を
+//    出さないため
+// 2. 目標の補正 = clamp(targetLevelDb - loudnessDb, config.minAutoGainDb, config.maxAutoGainDb)
+// 3. 目標の補正が gainDb 以下なら、目標の補正をそのまま返す (下げる向きはすぐに付いていく)
+// 4. それ以外は、gainDb + config.autoGainRiseDbPerSec × dtSec と目標の補正のうち小さい方を返す
+//    (上げる向きは 1 秒あたり autoGainRiseDbPerSec までに抑え、目標の補正は追い越さない)
+// 状態を初期化した直後も、呼び出し側が gainDb を 0 にして渡すので、目標の補正が正なら 0 dB から
+// 上限の速さで上がっていく。
+export const stepAutoBalanceGain = (
+  input: AutoBalanceGainInput,
+  _config: MixerConfig = MIXER_CONFIG,
+): number => input.gainDb;
 
 export type BalanceLevelInput = {
   // compressor 出力 (makeupGain 手前) の平均二乗

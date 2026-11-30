@@ -7,7 +7,9 @@ import {
   INITIAL_TAB_LOUDNESS_STATE,
   isTabSounding,
   MIXER_CONFIG,
+  stepAutoBalanceGain,
   stepTabLoudness,
+  type AutoBalanceGainInput,
   type TabLoudnessMeasurement,
   type TabLoudnessState,
 } from './mixer-balance';
@@ -508,6 +510,165 @@ describe('computeAutoBalanceGains', () => {
     expect(
       computeAutoBalanceGains([{ tabId: 1, loudnessDb: null, sounding: true }]),
     ).toEqual(new Map([[1, 0]]));
+  });
+});
+
+describe('stepAutoBalanceGain', () => {
+  // 音が出ていて、音量が -20 dB で計測済みのタブ。目標の音量は -24 dB (目標の補正は -4 dB)。
+  const soundingInput = (overrides: Partial<AutoBalanceGainInput> = {}): AutoBalanceGainInput => ({
+    gainDb: 0,
+    loudnessDb: -20,
+    sounding: true,
+    targetLevelDb: -24,
+    dtSec: TICK_SEC,
+    ...overrides,
+  });
+  const riseDbPerTick = MIXER_CONFIG.autoGainRiseDbPerSec * TICK_SEC;
+
+  it('上げる速さの上限は 1 秒あたり 0.5 dB', () => {
+    expect(MIXER_CONFIG.autoGainRiseDbPerSec).toBe(0.5);
+  });
+
+  it('目標の補正 (目標の音量 - 音量) が今の補正以下なら、すぐに目標の補正にする', () => {
+    expect(stepAutoBalanceGain(soundingInput({ gainDb: 3 }))).toBe(-4);
+    expect(stepAutoBalanceGain(soundingInput({ gainDb: -4 }))).toBe(-4);
+  });
+
+  it('目標の補正が今の補正より大きければ、1 秒あたり上限の速さまでしか上げない', () => {
+    // 目標の補正は -24 - (-30) = +6 dB
+    expect(stepAutoBalanceGain(soundingInput({ loudnessDb: -30 }))).toBeCloseTo(riseDbPerTick, 9);
+    expect(stepAutoBalanceGain(soundingInput({ loudnessDb: -30, gainDb: 2, dtSec: 1 }))).toBeCloseTo(2.5, 9);
+  });
+
+  it('上げる途中で目標の補正に届いたら、目標の補正で止める (追い越さない)', () => {
+    expect(stepAutoBalanceGain(soundingInput({ loudnessDb: -30, gainDb: 5.9, dtSec: 1 }))).toBe(6);
+  });
+
+  it('目標の補正は上限・下限 (±12 dB) に収める', () => {
+    // 目標の補正は -24 - (-50) = +26 dB → +12 dB
+    expect(stepAutoBalanceGain(soundingInput({ loudnessDb: -50, gainDb: 11.9, dtSec: 1 })))
+      .toBe(MIXER_CONFIG.maxAutoGainDb);
+    // 目標の補正は -24 - 0 = -24 dB → -12 dB
+    expect(stepAutoBalanceGain(soundingInput({ loudnessDb: 0 }))).toBe(MIXER_CONFIG.minAutoGainDb);
+  });
+
+  it('音が出ていなければ、正の補正は 0 dB に戻し、負の補正は据え置く', () => {
+    expect(stepAutoBalanceGain(soundingInput({ sounding: false, gainDb: 6 }))).toBe(0);
+    expect(stepAutoBalanceGain(soundingInput({ sounding: false, gainDb: -5 }))).toBe(-5);
+  });
+
+  it('音量が未計測 (null) なら、正の補正は 0 dB に戻し、負の補正は据え置く', () => {
+    expect(stepAutoBalanceGain(soundingInput({ loudnessDb: null, sounding: false, gainDb: 6 })))
+      .toBe(0);
+    expect(stepAutoBalanceGain(soundingInput({ loudnessDb: null, sounding: false, gainDb: -5 })))
+      .toBe(-5);
+  });
+
+  it('引数の input を変更しない', () => {
+    const input = soundingInput({ loudnessDb: -30 });
+    const before = { ...input };
+    stepAutoBalanceGain(input);
+    expect(input).toEqual(before);
+  });
+});
+
+// 計測済みで落ち着いている状態。入力の音量とバランス基準の音量はどちらも levelDb とする。
+const settledAt = (levelDb: number): TabLoudnessState =>
+  settledState(levelDb, {
+    inputLoudnessDb: levelDb,
+    fastInputLoudnessDb: levelDb,
+    recentInputLoudnessDb: levelDb,
+  });
+
+// 1 タブ分の音量の計測 (stepTabLoudness) と自動補正 (stepAutoBalanceGain) を tick 間隔で進め、
+// tick ごとの経過秒と自動補正を返す。levelAt は経過秒ごとの音量 (入力とバランス基準の音量に同じ値を使う)。
+// null は無音 (一時停止) で、入力をゲート未満、バランス基準の音量を計測不能として渡す。
+const simulateAutoBalance = (
+  initial: { state: TabLoudnessState; gainDb: number },
+  targetLevelDb: number,
+  levelAt: (sec: number) => number | null,
+  totalSec: number,
+): { sec: number; gainDb: number }[] => {
+  let { state, gainDb } = initial;
+  const trace: { sec: number; gainDb: number }[] = [];
+  for (let tick = 1; tick * TICK_SEC <= totalSec + 1e-9; tick += 1) {
+    const sec = tick * TICK_SEC;
+    const levelDb = levelAt(sec);
+    state = stepTabLoudness(state, {
+      inputDb: levelDb ?? MIXER_CONFIG.gateDb - 40,
+      balanceLevelDb: levelDb,
+      dtSec: TICK_SEC,
+    });
+    gainDb = stepAutoBalanceGain({
+      gainDb,
+      loudnessDb: state.loudnessDb,
+      sounding: isTabSounding(state),
+      targetLevelDb,
+      dtSec: TICK_SEC,
+    });
+    trace.push({ sec, gainDb });
+  }
+  return trace;
+};
+
+describe('自動補正の追従 (音量の計測と組み合わせた試算)', () => {
+  it('音量が 10 dB 大きくなったら、2.5 秒以内に補正が -9 dB 以下まで下がる', () => {
+    const trace = simulateAutoBalance({ state: settledAt(-20), gainDb: 0 }, -20, () => -10, 5);
+    const reached = trace.find((point) => point.gainDb <= -9);
+    expect(reached?.sec ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(2.5);
+  });
+
+  it('音量が 10 dB 小さくなったまま続くと、補正は上限の速さを超えずに上がり、30 秒後には +10 dB に届く', () => {
+    const trace = simulateAutoBalance({ state: settledAt(-20), gainDb: 0 }, -20, () => -30, 30);
+    let previousDb = 0;
+    for (const point of trace) {
+      expect(point.gainDb - previousDb).toBeLessThanOrEqual(
+        MIXER_CONFIG.autoGainRiseDbPerSec * TICK_SEC + 1e-9,
+      );
+      previousDb = point.gainDb;
+    }
+    expect(trace[trace.length - 1].gainDb).toBeGreaterThan(9.9);
+  });
+
+  it('5 秒の静かな区間 (15 dB 小さい) の後に元の音量へ戻っても、補正は 3 dB を超えない', () => {
+    // 現行 (v0.3.0) の 2 タブの中央値への補正では、戻った時点で約 +7 dB になっていた
+    const trace = simulateAutoBalance(
+      { state: settledAt(-20), gainDb: 0 },
+      -20,
+      (sec) => (sec < 5 ? -35 : -20),
+      10,
+    );
+    for (const point of trace) {
+      expect(point.gainDb).toBeLessThanOrEqual(3);
+    }
+  });
+
+  it('正の補正のまま一時停止すると、音が出ていないとみなした時点で 0 dB に戻し、大きい音で再開しても補正は 1 dB を超えない', () => {
+    // 音量 -30 dB・目標の音量 -20 dB で +10 dB の補正が掛かっているタブを、4 秒間一時停止してから
+    // 15 dB 大きい音 (-15 dB) で再開する
+    const trace = simulateAutoBalance(
+      { state: settledAt(-30), gainDb: 10 },
+      -20,
+      (sec) => (sec < 4 ? null : -15),
+      7,
+    );
+    const duringPause = trace.find((point) => point.sec >= 3.5);
+    expect(duringPause?.gainDb).toBe(0);
+    for (const point of trace.filter((p) => p.sec >= 4)) {
+      expect(point.gainDb).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it('未計測の状態から小さい音が来ても、補正は 0 dB から上限の速さで上がる (目標の補正へ飛ばない)', () => {
+    const warmedUp = { ...INITIAL_TAB_LOUDNESS_STATE, elapsedSec: MIXER_CONFIG.warmupSec };
+    const trace = simulateAutoBalance({ state: warmedUp, gainDb: 0 }, -20, () => -40, 1);
+    expect(trace[trace.length - 1].gainDb).toBeCloseTo(MIXER_CONFIG.autoGainRiseDbPerSec, 6);
+  });
+
+  it('未計測の状態から大きい音が来たら、最初のブロックで補正を下げる', () => {
+    const warmedUp = { ...INITIAL_TAB_LOUDNESS_STATE, elapsedSec: MIXER_CONFIG.warmupSec };
+    const trace = simulateAutoBalance({ state: warmedUp, gainDb: 0 }, -20, () => -5, 0.1);
+    expect(trace[0].gainDb).toBe(MIXER_CONFIG.minAutoGainDb);
   });
 });
 
