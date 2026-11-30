@@ -57,12 +57,12 @@ const BYPASS_RESULT: MixerTickResult = { mixerAutoDb: null, mixerGainDb: null };
 // 自動追従 OFF の間も 1 は続け、ON に戻したときにすぐ補正を始められるようにする。2 は行わず、
 // 自動補正を 0 dB に保つ。OFF の間も補正を進めておくと、ON にした時点で溜まった正の補正が
 // 上げる向きの速さの上限を経ずに掛かるため。
-// dtSec は平均の更新と補正の上げる速さに使う上限付きの経過秒、wallClockDtSec は無音が続いた時間を
-// 数えるための実際の経過秒。
+// dtSec は平均の更新と補正の上げる速さに使う経過秒、silenceDtSec は無音が続いた時間を数えるための
+// 経過秒 (処理ループが dtSec より大きい上限で抑えた実際の経過秒)。
 export const runMixerTick = (
   inputs: readonly MixerTickInput[],
   dtSec: number,
-  wallClockDtSec: number,
+  silenceDtSec: number,
 ): Map<number, MixerTickResult> => {
   const { autoBalance, targetLevelDb } = mixerSettings;
   const enabledInputs = inputs.filter(({ entry }) => entry.graph.enabled);
@@ -78,7 +78,7 @@ export const runMixerTick = (
       inputDb: meanSquareToDb(levels.inputMeanSquare),
       balanceLevelDb,
       dtSec,
-      wallClockDtSec,
+      silenceDtSec,
     });
     const sounding = isTabSounding(entry.loudnessState);
     entry.autoBalanceGainDb = autoBalance

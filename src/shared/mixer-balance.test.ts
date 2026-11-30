@@ -107,14 +107,14 @@ describe('stepTabLoudness', () => {
     expect(next.silentSec).toBeCloseTo(1.1);
   });
 
-  it('無音の経過秒は、渡されていれば上限の無い実際の経過秒 (wallClockDtSec) で数える', () => {
-    // タイマーが間引かれ、平均に使う経過秒は 0.5 秒に抑えられているが、実際には 2 秒経っている
-    const state = settledState(-24, { silentSec: 1.5 });
+  it('無音の経過秒は、渡されていれば dtSec ではなく silenceDtSec で数える', () => {
+    // タイマーが間引かれ、平均に使う経過秒は 0.5 秒に抑えられているが、無音の経過秒には 1.5 秒を足す
+    const state = settledState(-24, { silentSec: 2 });
     const next = stepTabLoudness(state, {
       inputDb: -60,
       balanceLevelDb: null,
       dtSec: 0.5,
-      wallClockDtSec: 2,
+      silenceDtSec: 1.5,
     });
     expect(next.silentSec).toBeCloseTo(3.5);
     expect(isTabSounding(next)).toBe(false);
