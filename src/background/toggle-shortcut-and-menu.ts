@@ -6,7 +6,7 @@
 //
 // - ショートカット: manifest の commands に TOGGLE_COMMAND_NAME で宣言する。既定のキーは設定しない
 //   (ユーザーが chrome://extensions/shortcuts で割り当てる)
-// - 右クリックメニュー: ページ内 (page / frame / video / audio) の右クリックに項目を出す。
+// - 右クリックメニュー: http / https / file のページ内 (page / frame / video / audio) の右クリックに項目を出す。
 //   ツールバーアイコンの右クリック (action) では activeTab が付与されるかを確かめていないので出さない
 
 // manifest.config.ts の commands のキーと一致させる。
@@ -14,6 +14,7 @@ export const TOGGLE_COMMAND_NAME = 'toggle-compressor';
 
 const TOGGLE_MENU_ID = 'toggle-compressor';
 const TOGGLE_MENU_TITLE = 'このタブのコンプレッサーを ON / OFF';
+const TOGGLE_MENU_DOCUMENT_URL_PATTERNS = ['http://*/*', 'https://*/*', 'file:///*'];
 
 const warnLastError = (label: string): void => {
   const err = chrome.runtime.lastError;
@@ -33,6 +34,8 @@ export const createToggleContextMenu = (): void => {
           id: TOGGLE_MENU_ID,
           title: TOGGLE_MENU_TITLE,
           contexts: ['page', 'frame', 'video', 'audio'],
+          // 拡張自身のページ (popup など) で選ばれても切り替えるタブが無いので、通常のページにだけ出す。
+          documentUrlPatterns: TOGGLE_MENU_DOCUMENT_URL_PATTERNS,
         },
         () => {
           warnLastError('context menu create failed');

@@ -772,6 +772,14 @@ chrome.webNavigation.onHistoryStateUpdated.addListener((details) => {
   handleMainFrameNavigation(details, false);
 });
 
+// 最上位フレームのナビゲーションがエラーページで確定したときは、onCommitted ではなく onErrorOccurred が届く。
+// エラーページへの移動でもタブ固有のバッジが消えうるので付け直す。確定しなかったナビゲーション
+// (中断など) でも届くが、付け直すだけなので害はない。
+chrome.webNavigation.onErrorOccurred.addListener((details) => {
+  if (details.frameType !== 'outermost_frame' || details.documentLifecycle !== 'active') return;
+  void refreshTabBadgeWithLock(details.tabId);
+});
+
 // タブの音が出始めた・止まったときに、「!」のバッジを付け直す。audible は tabs 権限なしで受け取れる
 // (tabs 権限で制限されるのは url・pendingUrl・title・favIconUrl)。
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
@@ -816,6 +824,9 @@ const toggleTab = async (tabId: number): Promise<void> => {
       }
       return;
     }
+    // popup を開いたとき (MONITOR_TAB) と同じく、ミキサーの一覧に出すタブ名を記録する。
+    // ショートカット・右クリックメニューの操作で activeTab が付与されているので、タイトルを取得できる。
+    void recordTabTitle(tabId);
     const autoEnableState = await loadAutoEnableStateForUntouchedTab(tabId, prev);
     await turnOnTab(tabId, prev, resolveTurnOnState(prev, autoEnableState));
   }));
