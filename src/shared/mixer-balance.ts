@@ -10,10 +10,45 @@ import { clampDb, meanSquareToDb } from './level-math';
 // 揃える音量 (バランス基準の音量) には手動 Makeup を含めない。手動 Makeup は自動 Makeup と同じく
 // 基準に加算するオフセットなので、自動追従 ON でも「他のタブよりその dB だけ大きい・小さい」が残る。
 
+// タブの音量は 2 つの速さの指数移動平均で測る。中央値の計算に使うのは遅い平均で、普段は長い時定数で
+// 平均してコンテンツの細かな抑揚にゲインが揺れないようにする。速い平均と遅い平均の差が開いたときは
+// 音量そのものが変わった (動画の切り替え・広告・場面転換など) とみなし、遅い平均も速い時定数で
+// 追従させる (追従モード)。
+// 差は、バランス基準の音量 (compressor 出力側) と、compressor 手前の入力の音量の両方で測る。
+// compressor は音量の変化を縮めるため、バランス基準の音量だけでは、入力が 10 dB 変わっても差が
+// 開始の閾値に届かないことがある。
+// 音量が小さくなる方向の追従モードは、差が開いた状態が catchUpDropHoldSec 続いてから始める。
+// それまでは遅い平均を更新しない (保留)。数秒の静かな区間でゲインを持ち上げると、元の音量に戻った
+// 直後に大きすぎる音が出るため。保留の秒数が catchUpDropHoldSec に届いた時点で、直近の音量
+// (速い平均より短い時定数の平均) が元の音量に戻っていれば追従モードに入らない。速い平均は戻るまでに
+// 遅れるので、静かな区間が catchUpDropHoldSec の直前で終わると、戻った後に保留の秒数が届くことがあるため。
+// 直近の音量をブロックの音量そのものにしないのは、ブロックごとの揺らぎが大きい話し声などで、戻った後の
+// 小さいブロック 1 つで追従モードに入ってしまうため。
+// 追従モード中は、速い平均が追従を始めた向き (大きくなる向き・小さくなる向き) にある間、遅い平均を
+// ブロックの音量ではなく速い平均に向けて速い時定数で更新する。ブロックの音量に直接付いていくと、
+// 追従の向きのブロックにだけ速く反応する整流になり、ばらつきの上側 (または下側) に偏るため。
+// 速い平均が追従の向きと逆になったら (大きくなる向きの追従中に静かな区間が来たときなど) 追従モードを終え、
+// 通常の判定 (小さくなる向きなら保留) に戻る。保留を経ずに遅い平均が下がることはない。
+// 音が出ているとみなす時間 (soundingHoldSec) を超えて無音が続いたら、追従モードと保留をやめ、速い平均と
+// 直近の音量を遅い平均の値に戻す。一時停止の前の状態を、再開した後に持ち越さないため。大きい場面で
+// 一時停止したときに速い平均を残すと、元の音量で再開しても大きくなる向きの追従モードに入ってしまう。
+
 // ミキサーの制御パラメータ。
 export type MixerConfig = {
-  // タブごとの音量 (dB) の指数移動平均の時定数 (秒)
+  // 遅い平均 (中央値の計算に使うタブの音量) の時定数 (秒)
   loudnessTimeConstantSec: number;
+  // 速い平均の時定数 (秒)。追従モード中は、遅い平均もこの時定数で速い平均に向けて更新する
+  fastLoudnessTimeConstantSec: number;
+  // 速い平均と遅い平均の差 (dB) がこれを超えたら追従モードを始める
+  catchUpEnterDb: number;
+  // 追従モード中に、速い平均と遅い平均の差 (dB) がこれ未満に戻ったら追従モードを終える。
+  // 遅い平均が速い平均を追うので、差が縮んだときには速い平均 (≒ 実際の音量) にも追いついている
+  catchUpExitDb: number;
+  // 音量が小さくなる方向の差が catchUpEnterDb を超えた状態が、この秒数続いたら追従モードを始める
+  catchUpDropHoldSec: number;
+  // 直近の音量の時定数 (秒)。保留の秒数が catchUpDropHoldSec に届いたときに、音量が元に戻っていないかの
+  // 判定にだけ使う
+  recentLoudnessTimeConstantSec: number;
   // 入力の RMS (dBFS) がこれ未満のブロックは無音として扱い、音量の平均を更新しない
   gateDb: number;
   // 最後に音が出てからこの秒数までは「音が出ているタブ」として中央値の計算に含める
@@ -30,6 +65,11 @@ export type MixerConfig = {
 
 export const MIXER_CONFIG: MixerConfig = {
   loudnessTimeConstantSec: 5,
+  fastLoudnessTimeConstantSec: 0.5,
+  catchUpEnterDb: 5,
+  catchUpExitDb: 0.5,
+  catchUpDropHoldSec: 3,
+  recentLoudnessTimeConstantSec: 0.15,
   gateDb: -50,
   soundingHoldSec: 3,
   minAutoGainDb: -12,
@@ -37,10 +77,28 @@ export const MIXER_CONFIG: MixerConfig = {
   warmupSec: 0.2,
 };
 
+// 追従モードの向き。rising は音量が大きくなる向き、falling は小さくなる向き。
+export type CatchUpDirection = 'rising' | 'falling';
+
 // タブ 1 つ分の音量の計測状態。
 export type TabLoudnessState = {
-  // バランス基準の音量 (dB) の指数移動平均。未計測なら null
+  // バランス基準の音量 (dB) の遅い平均。中央値の計算に使う。未計測なら null
   loudnessDb: number | null;
+  // バランス基準の音量 (dB) の速い平均。未計測なら null
+  fastLoudnessDb: number | null;
+  // 入力の音量 (dB) の遅い平均。追従モードの判定にだけ使う。未計測なら null
+  inputLoudnessDb: number | null;
+  // 入力の音量 (dB) の速い平均。追従モードの判定にだけ使う。未計測なら null
+  fastInputLoudnessDb: number | null;
+  // バランス基準の音量 (dB) の直近の音量。保留の満了時の判定にだけ使う。未計測なら null
+  recentLoudnessDb: number | null;
+  // 入力の音量 (dB) の直近の音量。保留の満了時の判定にだけ使う。未計測なら null
+  recentInputLoudnessDb: number | null;
+  // 追従モードの向き。追従モードでなければ null
+  catchUpDirection: CatchUpDirection | null;
+  // 音量が小さくなる方向の差が開始の閾値を超えた状態が続いている秒数。0 より大きい間は保留中で、
+  // 遅い平均を更新しない
+  dropPendingSec: number;
   // 最後に入力がゲートを超えてからの経過秒
   silentSec: number;
   // 状態を初期化してからの経過秒 (warmupSec の判定に使う)
@@ -50,12 +108,19 @@ export type TabLoudnessState = {
 // 未計測のタブは、一度も音が出ていない (経過秒が無限大) ものとして扱う。
 export const INITIAL_TAB_LOUDNESS_STATE: TabLoudnessState = {
   loudnessDb: null,
+  fastLoudnessDb: null,
+  inputLoudnessDb: null,
+  fastInputLoudnessDb: null,
+  recentLoudnessDb: null,
+  recentInputLoudnessDb: null,
+  catchUpDirection: null,
+  dropPendingSec: 0,
   silentSec: Number.POSITIVE_INFINITY,
   elapsedSec: 0,
 };
 
 export type TabLoudnessMeasurement = {
-  // 今回のブロックの入力 RMS (dBFS)。ゲート判定に使う
+  // 今回のブロックの入力 RMS (dBFS)。ゲート判定と追従モードの判定に使う
   inputDb: number;
   // 今回のブロックのバランス基準の音量 (dBFS)。compressor 出力が 0 で計測できなければ null
   balanceLevelDb: number | null;
@@ -65,37 +130,208 @@ export type TabLoudnessMeasurement = {
 
 // 計測値 1 ブロック分でタブの音量の状態を更新し、新しい状態オブジェクトを返す (引数は変更しない)。
 // どの場合も elapsedSec に dtSec を足す。そのうえで上から順に判定する。
-// 1. 足した後の elapsedSec が config.warmupSec 未満なら、loudnessDb と silentSec は据え置く
-// 2. inputDb が config.gateDb 未満なら、loudnessDb は据え置き、silentSec に dtSec を足す
-// 3. balanceLevelDb が null なら、loudnessDb と silentSec は据え置く
-// 4. それ以外は loudnessDb を
-//    updateExponentialAverage(loudnessDb, balanceLevelDb, dtSec, config.loudnessTimeConstantSec)
-//    で更新し、silentSec を 0 に戻す
+// 1. 足した後の elapsedSec が config.warmupSec 未満なら、それ以外のフィールドは据え置く
+// 2. inputDb が config.gateDb 未満なら、silentSec に dtSec を足す。足した後の silentSec が
+//    config.soundingHoldSec を超えたら catchUpDirection を null、dropPendingSec を 0 に戻し、
+//    fastLoudnessDb と recentLoudnessDb を loudnessDb、fastInputLoudnessDb と recentInputLoudnessDb を
+//    inputLoudnessDb の値にする。それ以外のフィールドは据え置く
+// 3. balanceLevelDb が null なら、それ以外のフィールドは据え置く
+// 4. それ以外は次の順に更新し、silentSec を 0 に戻す
+//    a. 2 つの速い平均を config.fastLoudnessTimeConstantSec で、2 つの直近の音量を
+//       config.recentLoudnessTimeConstantSec で更新する。fastLoudnessDb と recentLoudnessDb は
+//       balanceLevelDb、fastInputLoudnessDb と recentInputLoudnessDb は inputDb の平均
+//    b. decideCatchUp で catchUpDirection と dropPendingSec を決める (更新後の速い平均と直近の音量を渡す)
+//    c. dropPendingSec が 0 より大きければ (保留中)、2 つの遅い平均は据え置く。
+//       そうでなければ、updateSlowAverage で loudnessDb (balanceLevelDb と fastLoudnessDb から) と
+//       inputLoudnessDb (inputDb と fastInputLoudnessDb から) を更新する
 export const stepTabLoudness = (
   state: TabLoudnessState,
   measurement: TabLoudnessMeasurement,
   config: MixerConfig = MIXER_CONFIG,
 ): TabLoudnessState => {
-  const elapsedSec = state.elapsedSec + measurement.dtSec;
+  const { inputDb, balanceLevelDb, dtSec } = measurement;
+  const elapsedSec = state.elapsedSec + dtSec;
   if (elapsedSec < config.warmupSec) {
     return { ...state, elapsedSec };
   }
-  if (measurement.inputDb < config.gateDb) {
-    return { ...state, silentSec: state.silentSec + measurement.dtSec, elapsedSec };
+  if (inputDb < config.gateDb) {
+    const silentSec = state.silentSec + dtSec;
+    if (silentSec > config.soundingHoldSec) {
+      return {
+        ...state,
+        silentSec,
+        elapsedSec,
+        catchUpDirection: null,
+        dropPendingSec: 0,
+        fastLoudnessDb: state.loudnessDb,
+        fastInputLoudnessDb: state.inputLoudnessDb,
+        recentLoudnessDb: state.loudnessDb,
+        recentInputLoudnessDb: state.inputLoudnessDb,
+      };
+    }
+    return { ...state, silentSec, elapsedSec };
   }
-  if (measurement.balanceLevelDb === null) {
+  if (balanceLevelDb === null) {
     return { ...state, elapsedSec };
   }
-  return {
-    loudnessDb: updateExponentialAverage(
-      state.loudnessDb,
-      measurement.balanceLevelDb,
-      measurement.dtSec,
-      config.loudnessTimeConstantSec,
-    ),
+  const fastTimeConstantSec = config.fastLoudnessTimeConstantSec;
+  const fastLoudnessDb = updateExponentialAverage(
+    state.fastLoudnessDb,
+    balanceLevelDb,
+    dtSec,
+    fastTimeConstantSec,
+  );
+  const fastInputLoudnessDb = updateExponentialAverage(
+    state.fastInputLoudnessDb,
+    inputDb,
+    dtSec,
+    fastTimeConstantSec,
+  );
+  const recentTimeConstantSec = config.recentLoudnessTimeConstantSec;
+  const recentLoudnessDb = updateExponentialAverage(
+    state.recentLoudnessDb,
+    balanceLevelDb,
+    dtSec,
+    recentTimeConstantSec,
+  );
+  const recentInputLoudnessDb = updateExponentialAverage(
+    state.recentInputLoudnessDb,
+    inputDb,
+    dtSec,
+    recentTimeConstantSec,
+  );
+  const { catchUpDirection, dropPendingSec } = decideCatchUp(
+    state,
+    { fastLoudnessDb, fastInputLoudnessDb, recentLoudnessDb, recentInputLoudnessDb },
+    dtSec,
+    config,
+  );
+  const next = {
+    fastLoudnessDb,
+    fastInputLoudnessDb,
+    recentLoudnessDb,
+    recentInputLoudnessDb,
+    catchUpDirection,
+    dropPendingSec,
     silentSec: 0,
     elapsedSec,
   };
+  if (dropPendingSec > 0) {
+    return { ...next, loudnessDb: state.loudnessDb, inputLoudnessDb: state.inputLoudnessDb };
+  }
+  return {
+    ...next,
+    loudnessDb: updateSlowAverage(
+      catchUpDirection,
+      state.loudnessDb,
+      fastLoudnessDb,
+      balanceLevelDb,
+      dtSec,
+      config,
+    ),
+    inputLoudnessDb: updateSlowAverage(
+      catchUpDirection,
+      state.inputLoudnessDb,
+      fastInputLoudnessDb,
+      inputDb,
+      dtSec,
+      config,
+    ),
+  };
+};
+
+// stepTabLoudness の手順 4-c。遅い平均 slowDb を 1 ブロック分更新した値を返す。
+// - slowDb が未計測 (null) なら sampleDb をそのまま返す
+// - 追従モード中で、更新後の速い平均 fastDb が追従の向きにある (rising なら slowDb より大きい、
+//   falling なら小さい) ときは、fastDb に向けて config.fastLoudnessTimeConstantSec で更新する
+// - それ以外は、sampleDb に向けて config.loudnessTimeConstantSec で更新する
+const updateSlowAverage = (
+  catchUpDirection: CatchUpDirection | null,
+  slowDb: number | null,
+  fastDb: number,
+  sampleDb: number,
+  dtSec: number,
+  config: MixerConfig,
+): number => {
+  if (slowDb === null) return sampleDb;
+  const fastTowardDirection =
+    catchUpDirection !== null && (catchUpDirection === 'rising' ? fastDb > slowDb : fastDb < slowDb);
+  if (fastTowardDirection) {
+    return updateExponentialAverage(slowDb, fastDb, dtSec, config.fastLoudnessTimeConstantSec);
+  }
+  return updateExponentialAverage(slowDb, sampleDb, dtSec, config.loudnessTimeConstantSec);
+};
+
+type CatchUpDecision = { catchUpDirection: CatchUpDirection | null; dropPendingSec: number };
+
+// decideCatchUp に渡す、今回のブロックで更新した後の速い平均と直近の音量。
+type CatchUpLevels = {
+  fastLoudnessDb: number;
+  fastInputLoudnessDb: number;
+  recentLoudnessDb: number;
+  recentInputLoudnessDb: number;
+};
+
+// 入力の音量の差とバランス基準の音量の差のうち、絶対値の大きい方を返す (同じなら入力の音量の差)。
+const pickLargerDifference = (inputDifferenceDb: number, balanceDifferenceDb: number): number =>
+  Math.abs(inputDifferenceDb) >= Math.abs(balanceDifferenceDb)
+    ? inputDifferenceDb
+    : balanceDifferenceDb;
+
+// stepTabLoudness の手順 4-b。更新後の速い平均と更新前の遅い平均の差で、追従モードにするかを決める。
+// 差は、バランス基準の音量の差 (fastLoudnessDb - loudnessDb) と入力の音量の差
+// (fastInputLoudnessDb - inputLoudnessDb) のうち、絶対値の大きい方を使う。上から順に判定する。
+// 1. 遅い平均のどちらかが未計測 (null) なら、追従モードにせず保留もしない
+// 2. 追従モード中で、差の符号が追従の向きと同じ (rising なら正、falling なら負) かつ絶対値が
+//    config.catchUpExitDb 以上なら、追従モードを続ける (保留はしない)。そうでなければ追従モードを終えて、
+//    3 以降の判定に進む
+// 3. 差の絶対値が config.catchUpEnterDb 以下なら、追従モードにせず保留もやめる
+// 4. 差が正 (音量が大きくなる向き) なら、すぐに rising の追従モードにする
+// 5. 差が負 (小さくなる向き) なら dropPendingSec に dtSec を足す。config.catchUpDropHoldSec に
+//    届かなければ保留を続ける。届いたときは、直近の音量と遅い平均の差 (recentInputLoudnessDb -
+//    inputLoudnessDb と recentLoudnessDb - loudnessDb のうち絶対値の大きい方) が -config.catchUpEnterDb
+//    未満なら falling の追従モードにし (dropPendingSec は 0 に戻す)、そうでなければ (直近の音量が
+//    戻っていれば) 保留を続ける
+// 開始 (catchUpEnterDb) と終了 (catchUpExitDb) で閾値を分け、差が開始の閾値を下回った時点で
+// 追従モードを抜けて、残りの差を遅い時定数で詰めることにならないようにする。
+const decideCatchUp = (
+  state: TabLoudnessState,
+  levels: CatchUpLevels,
+  dtSec: number,
+  config: MixerConfig,
+): CatchUpDecision => {
+  if (state.loudnessDb === null || state.inputLoudnessDb === null) {
+    return { catchUpDirection: null, dropPendingSec: 0 };
+  }
+  const differenceDb = pickLargerDifference(
+    levels.fastInputLoudnessDb - state.inputLoudnessDb,
+    levels.fastLoudnessDb - state.loudnessDb,
+  );
+  if (state.catchUpDirection !== null) {
+    const followsDirection =
+      state.catchUpDirection === 'rising' ? differenceDb > 0 : differenceDb < 0;
+    if (followsDirection && Math.abs(differenceDb) >= config.catchUpExitDb) {
+      return { catchUpDirection: state.catchUpDirection, dropPendingSec: 0 };
+    }
+  }
+  if (Math.abs(differenceDb) <= config.catchUpEnterDb) {
+    return { catchUpDirection: null, dropPendingSec: 0 };
+  }
+  if (differenceDb > 0) {
+    return { catchUpDirection: 'rising', dropPendingSec: 0 };
+  }
+  const dropPendingSec = state.dropPendingSec + dtSec;
+  if (dropPendingSec < config.catchUpDropHoldSec) {
+    return { catchUpDirection: null, dropPendingSec };
+  }
+  const recentDifferenceDb = pickLargerDifference(
+    levels.recentInputLoudnessDb - state.inputLoudnessDb,
+    levels.recentLoudnessDb - state.loudnessDb,
+  );
+  if (recentDifferenceDb < -config.catchUpEnterDb) {
+    return { catchUpDirection: 'falling', dropPendingSec: 0 };
+  }
+  return { catchUpDirection: null, dropPendingSec };
 };
 
 // 「音が出ているタブ」か (中央値の計算に含めるか) を返す。

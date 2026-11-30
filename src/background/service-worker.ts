@@ -12,11 +12,16 @@ import { DEFAULT_PRESET, DEFAULT_PRESET_ID } from '@/shared/presets';
 import { loadUserPresets } from '@/shared/user-presets';
 import { decideAutoEnableState, loadAutoEnableSettings } from '@/shared/auto-enable-settings';
 import { DEFAULT_MIXER_SETTINGS, loadMixerSettings } from '@/shared/mixer-settings';
+import { isPageChange } from '@/shared/page-change';
 import {
   loadMixerOffsetDb,
+  loadTabPageUrl,
   mixerOffsetStorageKey,
+  mixerPageUrlStorageKey,
   mixerTitleStorageKey,
-  normalizeMixerOffsetDb,
+  removeTabPageUrl,
+  saveMixerOffsetDb,
+  saveTabPageUrl,
   saveTabTitle,
 } from '@/shared/tab-mixer';
 import { ensureOffscreenDocument } from './offscreen-manager';
@@ -223,6 +228,42 @@ const recordTabTitle = async (tabId: number): Promise<void> => {
   }
 };
 
+// コンプレッサーを OFF から ON に切り替えるタブの現在の URL を、別ページへの移動の判定
+// (handleEnabledTabNavigation) で比べる元として記録する。ON にした直後のタブでも、最初のナビゲーションで
+// 比べる URL があるようにするため。ON のままのタブ (popup を開き直した・キャプチャを再取得した) では
+// 記録し直さない。ロック待ちのナビゲーションより先に新しい URL を記録すると、そのナビゲーションが
+// 自分の URL と比べることになり、別ページへの移動を見逃すため。ON の間の記録はナビゲーションの処理が更新する。
+// 同じ理由で、URL は ON への切り替え (attachOrToggleGraph) の前に readTabPageUrl で取得しておき、
+// 切り替えが成功した後に recordTabPageUrl で記録する。切り替えの間に確定したナビゲーションはロックを待つので、
+// 切り替えの後に取得すると移動先の URL を記録してしまう。
+// webNavigation.getFrame は popup が閉じている (activeTab が無い) ときも URL を返す。
+
+// タブの表示中のページの URL を返す。取得できなければ (フレームが無い・失敗した) null。
+const readTabPageUrl = async (tabId: number): Promise<string | null> => {
+  try {
+    const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 });
+    return frame?.url ?? null;
+  } catch (err) {
+    console.warn('[tab-compressor] tab page url read failed', err);
+    return null;
+  }
+};
+
+// readTabPageUrl で取得した URL を記録する。null (取得できなかった) なら、前に ON だった期間の記録を
+// 削除する。古い記録が残ると、同じページでのナビゲーションを別ページへの移動と判定してしまうため
+// (記録が無い間はリセットしない)。記録・削除に失敗しても ON への切り替えは止めず、ログだけ出す。
+const recordTabPageUrl = async (tabId: number, url: string | null): Promise<void> => {
+  try {
+    if (url === null) {
+      await removeTabPageUrl(tabId);
+    } else {
+      await saveTabPageUrl(tabId, url);
+    }
+  } catch (err) {
+    console.warn('[tab-compressor] tab page url record failed', err);
+  }
+};
+
 // 既存グラフがあれば経路切替のみ、なければタブキャプチャから構築。
 // 同一 tabId 並行は withTabLock で防がれる前提。SET_ENABLED が "no graph" で
 // 失敗した場合 (cache と実グラフの不整合) のみ cache を捨てて attach 経路にフォールバック。
@@ -261,8 +302,10 @@ const applyAutoEnableIfUntouched = async (
 ): Promise<boolean> => {
   const autoEnabledState = await loadAutoEnableStateForUntouchedTab(tabId, prev);
   if (autoEnabledState === null) return false;
+  const pageUrl = await readTabPageUrl(tabId);
   await attachOrToggleGraph(tabId, autoEnabledState.params, true);
   await saveTabState(tabId, autoEnabledState);
+  await recordTabPageUrl(tabId, pageUrl);
   return true;
 };
 
@@ -337,6 +380,29 @@ const demoteToOffAndCleanup = async (tabId: number): Promise<void> => {
   if (prev !== undefined && prev.enabled) {
     await saveTabState(tabId, { ...prev, enabled: false });
     showAutoOffBadge(tabId);
+    await resetMixerOffsetIfPageChanged(tabId);
+  }
+};
+
+// 自動 OFF への降格は、別オリジンへの移動でキャプチャを失ったときに起きることが多い。その移動の
+// webNavigation のイベントが降格より後に処理されると、タブが OFF なので handleEnabledTabNavigation は
+// リセットを判定しない。そこで降格時にも、記録した URL と現在の URL を比べ、ミキサー設定の
+// resetOnPageChange が ON で別ページへの移動なら、storage の手動オフセットを 0 dB にする
+// (グラフは破棄済みなので Offscreen には送らない。次に ON にしたときの SET_STREAM が 0 dB で始まる)。
+// 移動のイベントが先に処理された場合は記録が新しい URL になっているので、ここでは何もしない。
+// 降格の後片付けを止めないよう、失敗はログだけ出す。
+const resetMixerOffsetIfPageChanged = async (tabId: number): Promise<void> => {
+  try {
+    const settings = await loadMixerSettings();
+    if (!settings.resetOnPageChange) return;
+    const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 });
+    if (frame === null) return;
+    const previousUrl = await loadTabPageUrl(tabId);
+    if (!isPageChange({ previousUrl, nextUrl: frame.url })) return;
+    await saveMixerOffsetDb(tabId, 0);
+    await saveTabPageUrl(tabId, frame.url);
+  } catch (err) {
+    console.warn('[tab-compressor] mixer offset reset on auto-off failed', err);
   }
 };
 
@@ -463,6 +529,8 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
             const prev = await loadTabState(raw.tabId);
             const params =
               prev?.enabled === true ? normalizeCompressorParams(prev.params) : raw.params;
+            const turningOn = prev?.enabled !== true;
+            const pageUrl = turningOn ? await readTabPageUrl(raw.tabId) : null;
             await attachOrToggleGraph(raw.tabId, params, true);
             const next: TabState = {
               enabled: true,
@@ -472,6 +540,7 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
             await saveTabState(raw.tabId, next);
             clearAutoOffBadge(raw.tabId);
             await unmarkTabManuallyDisabled(raw.tabId);
+            if (turningOn) await recordTabPageUrl(raw.tabId, pageUrl);
             return { ok: true };
           }
           case 'DISABLE_TAB': {
@@ -519,11 +588,14 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
           case 'UPDATE_MIXER_OFFSET': {
             // storage への保存は送信元 (popup) が送信前に行う契約 (UPDATE_PARAMS と同じ)。
             // このハンドラの責務は Offscreen への反映のみ。
+            // Offscreen にはメッセージの値ではなく、storage から読み直した値を送る。popup の保存と
+            // このメッセージの到着の間に、別ページへの移動によるリセット (SW が 0 dB を保存) が
+            // 挟まっても、storage と Offscreen のオフセットが最後に保存された値で揃うようにするため。
             if (await isMonitoredTab(raw.tabId)) {
               await sendOrCleanupOnMissingGraph(raw.tabId, {
                 type: 'UPDATE_MIXER_OFFSET',
                 tabId: raw.tabId,
-                offsetDb: normalizeMixerOffsetDb(raw.offsetDb),
+                offsetDb: await loadMixerOffsetDb(raw.tabId),
               });
             }
             return { ok: true };
@@ -573,13 +645,65 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
   return true;
 });
 
+// コンプレッサー ON のタブのナビゲーションごとに URL を記録し直し、ミキサー設定の resetOnPageChange が
+// ON で別ページへの移動なら、そのタブの手動オフセットと自動補正をリセットする。
+// 呼び出し側で withTabLock を取ること。
+// 1. コンプレッサー OFF のタブはミキサーの対象外なので何もしない (URL も記録しない)
+// 2. 前回記録した URL を読み、今回の URL を記録し直す。設定が OFF の間も記録し、設定を ON にした後の
+//    最初のナビゲーションで古い URL と比べないようにする
+// 3. 設定が OFF、または isPageChange が false (再読み込みのように URL が変わらない場合を含む) なら終える
+// 4. storage の手動オフセットを 0 dB にしてから、グラフがあれば Offscreen にリセットを依頼する。
+//    リセットのためだけに Offscreen は作らない (グラフが無ければ、次の SET_STREAM が storage の
+//    0 dB で始まり、音量の計測も初期状態から始まる)
+const handleEnabledTabNavigation = async (tabId: number, url: string): Promise<void> => {
+  const state = await loadTabState(tabId);
+  if (state?.enabled !== true) return;
+  const previousUrl = await loadTabPageUrl(tabId);
+  await saveTabPageUrl(tabId, url);
+  const settings = await loadMixerSettings();
+  if (!settings.resetOnPageChange) return;
+  if (!isPageChange({ previousUrl, nextUrl: url })) return;
+  await saveMixerOffsetDb(tabId, 0);
+  // Offscreen は作成しない (メッセージのハンドラと同じく、整合性だけ取ってから送る)。
+  await syncMonitoredTabsIfStale();
+  if (await isMonitoredTab(tabId)) {
+    await sendOrCleanupOnMissingGraph(tabId, { type: 'RESET_MIXER_TAB', tabId });
+  }
+};
+
+// webNavigation の、表示中のページの最上位フレームのナビゲーション (通常の遷移の onCommitted と、
+// pushState によるページ内遷移の onHistoryStateUpdated) を受け取る。全タブのナビゲーションで SW が
+// 起きるため、それ以外のフレームのイベントは storage を読まずに捨て、コンプレッサー OFF のタブは
+// TabState の読み込み 1 回で終える。
+// 最上位フレームかは、Chrome の開発者ブログ (Extending API to support Instant Navigation) が勧める
+// frameType と documentLifecycle で判定する。プリレンダリング済みページの有効化と bfcache からの復元でも
+// documentLifecycle が active の onCommitted が発火するので、この判定で検知できる。プリレンダリング中
+// (documentLifecycle が prerender) のイベントは、まだ表示されていないので除く。
+const handleMainFrameNavigation = (
+  details: chrome.webNavigation.WebNavigationTransitionCallbackDetails,
+): void => {
+  if (details.frameType !== 'outermost_frame' || details.documentLifecycle !== 'active') return;
+  void withTabLock(details.tabId, () =>
+    handleEnabledTabNavigation(details.tabId, details.url),
+  ).catch((err: unknown) => {
+    console.warn('[tab-compressor] mixer reset on page change failed', err);
+  });
+};
+
+chrome.webNavigation.onCommitted.addListener(handleMainFrameNavigation);
+chrome.webNavigation.onHistoryStateUpdated.addListener(handleMainFrameNavigation);
+
 chrome.tabs.onRemoved.addListener((tabId) => {
   void withTabLock(tabId, async () => {
     await chrome.storage.session.remove(tabStorageKey(tabId));
     await unmarkTabManuallyDisabled(tabId);
     await removeMonitoredTab(tabId);
     await bestEffortDestroyGraph(tabId);
-    await chrome.storage.session.remove([mixerOffsetStorageKey(tabId), mixerTitleStorageKey(tabId)]);
+    await chrome.storage.session.remove([
+      mixerOffsetStorageKey(tabId),
+      mixerTitleStorageKey(tabId),
+      mixerPageUrlStorageKey(tabId),
+    ]);
   });
 });
 

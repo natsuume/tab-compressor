@@ -1,6 +1,7 @@
 import { useCallback } from 'react';
 import type { AutoEnableSettings } from '@/shared/auto-enable-settings';
 import type { CompressorParams } from '@/shared/compressor-params';
+import type { MixerSettingsInput } from '@/shared/mixer-settings';
 import { findPreset, type PresetId } from '@/shared/presets';
 import type { UserPreset, UserPresetId } from '@/shared/user-presets';
 import { useCurrentTabId } from './hooks/useCurrentTabId';
@@ -108,11 +109,11 @@ export const App = () => {
     [autoEnableSettings.enabled, updateAutoEnableSettings, applyAutoEnable],
   );
 
-  const handleAutoBalanceChange = useCallback(
-    (autoBalance: boolean) => {
-      void updateMixerSettings({ ...mixerSettings, autoBalance });
+  const handleMixerSettingsChange = useCallback(
+    (patch: Partial<MixerSettingsInput>) => {
+      void updateMixerSettings(patch);
     },
-    [mixerSettings, updateMixerSettings],
+    [updateMixerSettings],
   );
 
   const handleMixerOffsetChange = useCallback(
@@ -187,7 +188,7 @@ export const App = () => {
           meters={tabMeters}
           settings={mixerSettings}
           isSettingsReady={isMixerSettingsReady}
-          onAutoBalanceChange={handleAutoBalanceChange}
+          onSettingsChange={handleMixerSettingsChange}
           onOffsetChange={handleMixerOffsetChange}
         />
       </section>

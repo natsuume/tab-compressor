@@ -22,6 +22,9 @@ export type Msg =
   | { type: 'UPDATE_MIXER_SETTINGS'; settings: MixerSettings }
   // SW → Offscreen: ミキサー設定を全タブのミキサーに反映させる。Offscreen は保存時刻の新しい方だけを採る
   | { type: 'SET_MIXER_SETTINGS'; settings: MixerSettings }
+  // SW → Offscreen: タブが別ページへ移動したときに、そのタブの手動オフセットを 0 dB に戻し、
+  // 自動補正の音量の計測を始め直させる (storage の手動オフセットは SW が先に 0 dB へ書き換える)
+  | { type: 'RESET_MIXER_TAB'; tabId: number }
   | { type: 'PING_OFFSCREEN' };
 
 export type MsgType = Msg['type'];
