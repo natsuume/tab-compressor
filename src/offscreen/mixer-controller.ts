@@ -1,4 +1,5 @@
 import { estimateAutoMakeupCompensationDb } from '@/shared/compressor-curve';
+import { MIXER_APPLY_SMOOTHING_SEC, MIXER_SILENT_APPLY_SMOOTHING_SEC } from '@/shared/constants';
 import { meanSquareToDb } from '@/shared/level-math';
 import {
   computeMixerGainDb,
@@ -71,11 +72,12 @@ export const runMixerTick = (
       balanceLevelDb,
       dtSec,
     });
+    const sounding = isTabSounding(entry.loudnessState);
     entry.autoBalanceGainDb = autoBalance
       ? stepAutoBalanceGain({
         gainDb: entry.autoBalanceGainDb,
         loudnessDb: entry.loudnessState.loudnessDb,
-        sounding: isTabSounding(entry.loudnessState),
+        sounding,
         targetLevelDb,
         dtSec,
       })
@@ -85,7 +87,14 @@ export const runMixerTick = (
       entry.mixerOffsetDb,
       autoBalance,
     );
-    setMixerGainDb(entry.graph, mixerGainDb, entry.graph.compressor.context.currentTime);
+    // 音が出ていない間は段差が聞こえないので、短い時定数で反映する。一時停止中に外した正の補正が、
+    // 時定数の分だけ GainNode に残ったまま再開の音に掛からないようにする。
+    setMixerGainDb(
+      entry.graph,
+      mixerGainDb,
+      entry.graph.compressor.context.currentTime,
+      sounding ? MIXER_APPLY_SMOOTHING_SEC : MIXER_SILENT_APPLY_SMOOTHING_SEC,
+    );
     results.set(entry.tabId, {
       mixerAutoDb: autoBalance ? entry.autoBalanceGainDb : null,
       mixerGainDb,

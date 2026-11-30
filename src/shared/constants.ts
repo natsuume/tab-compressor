@@ -21,4 +21,9 @@ export const AUTO_MAKEUP_APPLY_SMOOTHING_SEC = 0.1;
 // 音量の変化への追従の遅れに直列で加わるため、段差を均せる範囲で短くする。
 export const MIXER_APPLY_SMOOTHING_SEC = 0.2;
 
+// 音が出ていないタブのミキサーのゲインを GainNode に反映するときの時定数 (秒)。
+// 無音の間はゲインの段差が聞こえないので短くし、一時停止中に外した正の自動補正が、
+// 再開した直後の音に残らないようにする。
+export const MIXER_SILENT_APPLY_SMOOTHING_SEC = 0.02;
+
 export const DB_FLOOR = -100;

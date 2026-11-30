@@ -4,6 +4,7 @@ import {
   type MixerSettings,
   type MixerSettingsInput,
 } from '@/shared/mixer-settings';
+import { useDraftValue } from '../hooks/useDraftValue';
 import type { MeterValues } from '../hooks/useMeterStream';
 import type { MixerTab, MixerTabsStatus } from '../hooks/useMixerTabs';
 import { MixerSettingToggle } from './MixerSettingToggle';
@@ -76,6 +77,8 @@ export const MixerPanel = ({
 }: MixerPanelProps) => {
   const disabledReasonId = useId();
   const settingsDisabled = !isSettingsReady;
+  // 目標の音量のスライダーは、保存の往復を待たずに入力した値を表示する
+  const targetLevel = useDraftValue(settings.targetLevelDb);
 
   return (
     <div className="mixer-panel">
@@ -89,7 +92,7 @@ export const MixerPanel = ({
       />
       <ParameterSlider
         label="目標の音量"
-        value={settings.targetLevelDb}
+        value={targetLevel.value}
         min={MIXER_TARGET_LEVEL_RANGE.min}
         max={MIXER_TARGET_LEVEL_RANGE.max}
         step={MIXER_TARGET_LEVEL_RANGE.step}
@@ -98,7 +101,10 @@ export const MixerPanel = ({
         disabled={settingsDisabled}
         disabledReasonId={disabledReasonId}
         description="音量バランスを自動で揃えるときに、各タブを寄せる音量です。手動 Makeup とオフセットを掛ける前の音量で表します"
-        onChange={(targetLevelDb) => onSettingsChange({ targetLevelDb })}
+        onChange={(targetLevelDb) => {
+          targetLevel.setDraft(targetLevelDb);
+          onSettingsChange({ targetLevelDb });
+        }}
       />
       <MixerSettingToggle
         checked={settings.resetOnPageChange}
