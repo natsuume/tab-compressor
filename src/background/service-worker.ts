@@ -810,39 +810,48 @@ chrome.storage.onChanged.addListener((changes, area) => {
 // ショートカット・右クリックメニューからの ON / OFF の切り替え。popup を開いていないので、
 // 結果はバッジ (ON のタブの「ON」) で知らせ、失敗したら (キャプチャを始められなかったときなど)
 // 「ERR」を数秒出す。
-const toggleTab = async (tabId: number): Promise<void> => {
-  // 前の切り替えの「ERR」を表示中でも、今回の結果のバッジをすぐに出す。
-  clearTabErrorBadge(tabId);
-  // no-op で終わる可能性があるので Offscreen は作成しない (メッセージのハンドラと同じ)。
-  await syncMonitoredTabsIfStale();
-  await withTabLock(tabId, () => withBadgeRefresh(tabId, async () => {
-    const prev = await loadTabState(tabId);
-    if (decideToggleAction(prev) === 'turn-off') {
-      await turnOffTab(tabId);
-      // popup が開いていなければ、メーター用に残した bypass のグラフ (キャプチャ) を解放する。
-      // OFF への切り替えは済んでいるので、解放に失敗してもログだけ出す。
-      try {
-        await stopMonitoringIfBypass(tabId);
-      } catch (err) {
-        console.warn('[tab-volume-balancer] stop monitor after toggle off failed', err);
-      }
-      return;
+// 呼び出し側で withTabLock を取ること。失敗したら例外を投げる。
+const toggleTabState = async (tabId: number): Promise<void> => {
+  const prev = await loadTabState(tabId);
+  if (decideToggleAction(prev) === 'turn-off') {
+    await turnOffTab(tabId);
+    // popup が開いていなければ、メーター用に残した bypass のグラフ (キャプチャ) を解放する。
+    // OFF への切り替えは済んでいるので、解放に失敗してもログだけ出す。
+    try {
+      await stopMonitoringIfBypass(tabId);
+    } catch (err) {
+      console.warn('[tab-volume-balancer] stop monitor after toggle off failed', err);
     }
-    // popup を開いたとき (MONITOR_TAB) と同じく、ミキサーの一覧に出すタブ名を記録する。
-    // ショートカット・右クリックメニューの操作で activeTab が付与されているので、タイトルを取得できる。
-    void recordTabTitle(tabId);
-    const autoEnableState = await loadAutoEnableStateForUntouchedTab(tabId, prev);
-    await turnOnTab(tabId, prev, resolveTurnOnState(prev, autoEnableState));
-  }));
+    return;
+  }
+  // popup を開いたとき (MONITOR_TAB) と同じく、ミキサーの一覧に出すタブ名を記録する。
+  // ショートカット・右クリックメニューの操作で activeTab が付与されているので、タイトルを取得できる。
+  void recordTabTitle(tabId);
+  const autoEnableState = await loadAutoEnableStateForUntouchedTab(tabId, prev);
+  await turnOnTab(tabId, prev, resolveTurnOnState(prev, autoEnableState));
+};
+
+// 「ERR」の打ち切りと表示は、どちらもタブのロックの中で行う。同じタブの切り替えが重なっても、
+// ロックを取った順に結果のバッジが出るようにするため (後の切り替えの結果が、先の失敗の「ERR」に隠れない)。
+const toggleTab = async (tabId: number): Promise<void> => {
+  await withTabLock(tabId, async () => {
+    // 前の切り替えの「ERR」を表示中でも、今回の結果のバッジをすぐに出す。
+    clearTabErrorBadge(tabId);
+    try {
+      // no-op で終わる可能性があるので Offscreen は作成しない (メッセージのハンドラと同じ)。
+      await syncMonitoredTabsIfStale();
+      await withBadgeRefresh(tabId, () => toggleTabState(tabId));
+    } catch (err) {
+      console.warn('[tab-volume-balancer] toggle from shortcut or menu failed', err);
+      showTabErrorBadge(tabId, () => {
+        void refreshTabBadgeWithLock(tabId);
+      });
+    }
+  });
 };
 
 registerToggleShortcutAndMenu((tabId) => {
-  void toggleTab(tabId).catch((err: unknown) => {
-    console.warn('[tab-volume-balancer] toggle from shortcut or menu failed', err);
-    showTabErrorBadge(tabId, () => {
-      void refreshTabBadgeWithLock(tabId);
-    });
-  });
+  void toggleTab(tabId);
 });
 
 chrome.runtime.onInstalled.addListener(() => {

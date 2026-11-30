@@ -52,9 +52,13 @@ const isShowingErrorBadge = (tabId: number): boolean => {
   return expiresAt !== undefined && performance.now() < expiresAt;
 };
 
-// 「ERR」を表示中なら何もしない (表示を終えるときに showTabErrorBadge の onExpired が付け直す)。
+// 「ERR」を表示中は、kind の代わりに「ERR」を出し直す。表示中にナビゲーションでブラウザがバッジを
+// 消しても「ERR」に戻すため。表示を終えるときに showTabErrorBadge の onExpired が kind で付け直す。
 export const showTabBadge = (tabId: number, kind: TabBadgeKind): void => {
-  if (isShowingErrorBadge(tabId)) return;
+  if (isShowingErrorBadge(tabId)) {
+    applyBadgeStyle(tabId, ERROR_BADGE_STYLE);
+    return;
+  }
   applyBadgeStyle(tabId, kind === 'none' ? null : BADGE_STYLES[kind]);
 };
 
