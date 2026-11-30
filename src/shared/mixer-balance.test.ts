@@ -560,6 +560,22 @@ describe('自動補正の追従 (音量の計測と組み合わせた試算)', (
     }
   });
 
+  it('正の補正のまま一時停止して同じ音量で再開すると、補正は 0 dB から上限の速さで上げ直す', () => {
+    // 音量 -30 dB・目標の音量 -20 dB で +10 dB の補正が掛かっているタブを、4 秒間一時停止してから
+    // 同じ音量で再開する。補正は 0 dB から 1 秒あたり 0.5 dB で上がり、約 20 秒で +10 dB に戻る
+    const trace = simulateAutoBalance(
+      { state: settledAt(-30), gainDb: 10 },
+      -20,
+      (sec) => (sec < 4 ? null : -30),
+      30,
+    );
+    const afterResume = trace.filter((point) => point.sec >= 4);
+    expect(afterResume[0].gainDb).toBeLessThanOrEqual(MIXER_CONFIG.autoGainRiseDbPerSec * TICK_SEC + 1e-9);
+    const fiveSecondsLater = afterResume.find((point) => point.sec >= 9);
+    expect(fiveSecondsLater?.gainDb).toBeCloseTo(5 * MIXER_CONFIG.autoGainRiseDbPerSec, 1);
+    expect(trace[trace.length - 1].gainDb).toBe(10);
+  });
+
   it('未計測の状態から小さい音が来ても、補正は 0 dB から上限の速さで上がる (目標の補正へ飛ばない)', () => {
     const warmedUp = { ...INITIAL_TAB_LOUDNESS_STATE, elapsedSec: MIXER_CONFIG.warmupSec };
     const trace = simulateAutoBalance({ state: warmedUp, gainDb: 0 }, -20, () => -40, 1);
