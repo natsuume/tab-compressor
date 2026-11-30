@@ -1,10 +1,15 @@
 import { estimateAutoMakeupCompensationDb } from '@/shared/compressor-curve';
+import {
+  MIXER_APPLY_SMOOTHING_SEC,
+  MIXER_INAUDIBLE_OUTPUT_DB,
+  MIXER_SILENT_APPLY_SMOOTHING_SEC,
+} from '@/shared/constants';
 import { meanSquareToDb } from '@/shared/level-math';
 import {
-  computeAutoBalanceGains,
   computeMixerGainDb,
   estimateBalanceLevelDb,
   isTabSounding,
+  stepAutoBalanceGain,
   stepTabLoudness,
 } from '@/shared/mixer-balance';
 import {
@@ -16,7 +21,7 @@ import { setMixerGainDb } from './audio-graph';
 import type { RegistryEntry } from './graph-registry';
 import type { GraphLevels } from './level-sampler';
 
-// 全タブ共通のミキサー設定 (自動追従の ON / OFF)。Offscreen は chrome.storage を読めないため、
+// 全タブ共通のミキサー設定 (自動追従の ON / OFF と目標の音量)。Offscreen は chrome.storage を読めないため、
 // SW から SET_STREAM / SET_MIXER_SETTINGS で値を受け取る。attach と設定変更の順序が前後しても
 // 最新の設定が残るよう、保存時刻 (updatedAt) の新しい方を採る。
 let mixerSettings: MixerSettings = DEFAULT_MIXER_SETTINGS;
@@ -42,22 +47,27 @@ export type MixerTickResult = {
 const BYPASS_RESULT: MixerTickResult = { mixerAutoDb: null, mixerGainDb: null };
 
 // 1 tick 分の計測値で全タブのミキサーを更新して GainNode に反映し、tabId ごとの表示用の値を返す。
-// 中央値は全タブの音量から求めるため、タブごとではなく全タブ分をまとめて処理する。
 // 1. コンプレッサー ON の各タブで、揃える音量 (バランス基準の音量) の平均を更新する
-// 2. ON のタブ全体で自動補正を求める。結果に含まれないタブ (比べる相手の音が出ていない間など) は
-//    前回値を据え置く。ON のタブが 1 つだけになったときは、結果の 0 で補正を外す
+// 2. 自動追従 ON なら、各タブの自動補正を目標の音量に向けて 1 tick 分進める (stepAutoBalanceGain)。
+//    補正はタブごとに独立して決まり、他のタブの音量には依らない
 // 3. ON の各タブで、自動補正 (自動追従 ON のとき) + 手動オフセットを mixerGain に毎 tick 反映する
 // 4. bypass のタブは自動補正を計算せず、表示用の値は null にする。ただし mixerGain は経路に無くても
 //    手動オフセットだけの値に毎 tick 保つ。ON に戻したとき (自動補正は 0 から始め直す) に、
 //    GainNode が古い補正の値から時定数をかけて移る間だけ意図しない音量になるのを防ぐため
-// 自動追従 OFF の間も 1・2 は続ける。ON に戻したときにすぐ補正を始められるようにするため。
+// 自動追従 OFF の間も 1 は続け、ON に戻したときにすぐ補正を始められるようにする。2 は行わず、
+// 自動補正を 0 dB に保つ。OFF の間も補正を進めておくと、ON にした時点で溜まった正の補正が
+// 上げる向きの速さの上限を経ずに掛かるため。
+// dtSec は平均の更新と補正の上げる速さに使う経過秒、silenceDtSec は無音が続いた時間を数えるための
+// 経過秒 (処理ループが dtSec より大きい上限で抑えた実際の経過秒)。
 export const runMixerTick = (
   inputs: readonly MixerTickInput[],
   dtSec: number,
+  silenceDtSec: number,
 ): Map<number, MixerTickResult> => {
-  const { autoBalance } = mixerSettings;
+  const { autoBalance, targetLevelDb } = mixerSettings;
   const enabledInputs = inputs.filter(({ entry }) => entry.graph.enabled);
 
+  const results = new Map<number, MixerTickResult>();
   for (const { entry, levels, autoMakeupDb } of enabledInputs) {
     const balanceLevelDb = estimateBalanceLevelDb({
       compressedMeanSquare: levels.compressedMeanSquare,
@@ -68,29 +78,38 @@ export const runMixerTick = (
       inputDb: meanSquareToDb(levels.inputMeanSquare),
       balanceLevelDb,
       dtSec,
+      silenceDtSec,
     });
-  }
-
-  const autoBalanceGains = computeAutoBalanceGains(
-    enabledInputs.map(({ entry }) => ({
-      tabId: entry.tabId,
-      loudnessDb: entry.loudnessState.loudnessDb,
-      sounding: isTabSounding(entry.loudnessState),
-    })),
-  );
-
-  const results = new Map<number, MixerTickResult>();
-  for (const { entry } of enabledInputs) {
-    const autoBalanceGainDb = autoBalanceGains.get(entry.tabId);
-    if (autoBalanceGainDb !== undefined) {
-      entry.autoBalanceGainDb = autoBalanceGainDb;
-    }
+    const sounding = isTabSounding(entry.loudnessState);
+    entry.autoBalanceGainDb = autoBalance
+      ? stepAutoBalanceGain({
+        gainDb: entry.autoBalanceGainDb,
+        loudnessDb: entry.loudnessState.loudnessDb,
+        sounding,
+        targetLevelDb,
+        dtSec,
+      })
+      : 0;
     const mixerGainDb = computeMixerGainDb(
       entry.autoBalanceGainDb,
       entry.mixerOffsetDb,
       autoBalance,
     );
-    setMixerGainDb(entry.graph, mixerGainDb, entry.graph.compressor.context.currentTime);
+    // 計測済みのタブで無音が続き、出力も実質的に無音の間は段差が聞こえないので、短い時定数で反映する。
+    // 一時停止中に外した正の補正が、時定数の分だけ GainNode に残ったまま再開の音に掛からないようにする。
+    // 未計測のタブ (ON にした直後や、別ページへの移動でリセットした直後) と、ゲートは下回っていても
+    // 聞こえる音が出力されているタブは、通常の時定数のままにする。出力で判定するのは、入力が小さくても
+    // Makeup・オフセット・自動補正を重ねると聞こえる大きさになりうるため。
+    const inaudible =
+      !sounding
+      && entry.loudnessState.loudnessDb !== null
+      && meanSquareToDb(levels.outputMeanSquare) < MIXER_INAUDIBLE_OUTPUT_DB;
+    setMixerGainDb(
+      entry.graph,
+      mixerGainDb,
+      entry.graph.compressor.context.currentTime,
+      inaudible ? MIXER_SILENT_APPLY_SMOOTHING_SEC : MIXER_APPLY_SMOOTHING_SEC,
+    );
     results.set(entry.tabId, {
       mixerAutoDb: autoBalance ? entry.autoBalanceGainDb : null,
       mixerGainDb,

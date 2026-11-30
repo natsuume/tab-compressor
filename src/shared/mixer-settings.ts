@@ -1,11 +1,15 @@
+import { clampDb } from './level-math';
+
 // 全タブ共通のミキサー設定。chrome.storage.local に保存し、ブラウザ再起動後も保持する。
-// autoBalance=true のとき、コンプレッサー ON で音が出ているタブの音量の中央値に、各タブの音量を
+// autoBalance=true のとき、コンプレッサー ON の各タブの音量を、目標の音量 (targetLevelDb) に
 // 自動で寄せる。false のときは各タブの手動オフセットだけを掛ける。
 // resetOnPageChange=true のとき、コンプレッサー ON のタブが別ページへ移動したら (再読み込みは除く)、
 // そのタブの手動オフセットを 0 dB に戻し、自動補正の音量の計測を始め直す。
 export type MixerSettings = {
   autoBalance: boolean;
   resetOnPageChange: boolean;
+  // 自動補正で各タブを寄せる目標の音量 (dBFS)。バランス基準の音量 (手動 Makeup を含めない音量) で表す
+  targetLevelDb: number;
   // 保存のたびに増える版数 (nextMixerSettingsUpdatedAt で決める)。同じ設定の値が複数の経路で
   // 届いたときに、新しい方を採るために使う
   updatedAt: number;
@@ -16,9 +20,13 @@ export type MixerSettingsInput = Omit<MixerSettings, 'updatedAt'>;
 
 export const MIXER_SETTINGS_STORAGE_KEY = 'mixer_settings';
 
+// 目標の音量のスライダーの範囲。
+export const MIXER_TARGET_LEVEL_RANGE = { min: -40, max: -10, step: 1, unit: 'dB' } as const;
+
 export const DEFAULT_MIXER_SETTINGS: MixerSettings = {
   autoBalance: false,
   resetOnPageChange: false,
+  targetLevelDb: -24,
   updatedAt: 0,
 };
 
@@ -26,11 +34,14 @@ export const DEFAULT_MIXER_SETTINGS: MixerSettings = {
 // - object でなければ DEFAULT_MIXER_SETTINGS を返す
 // - autoBalance・resetOnPageChange が boolean でなければ、DEFAULT_MIXER_SETTINGS の同じ項目の値を使う
 //   (resetOnPageChange が加わる前に保存された設定にはこの項目が無い)
+// - targetLevelDb が有限の number なら MIXER_TARGET_LEVEL_RANGE の min / max の範囲に収める。
+//   それ以外 (targetLevelDb が加わる前に保存された設定・NaN・文字列など) は DEFAULT_MIXER_SETTINGS の値を使う
 // - updatedAt が有限かつ 0 以上の number でなければ 0 を使う
 export const normalizeMixerSettings = (raw: unknown): MixerSettings => {
   if (typeof raw !== 'object' || raw === null) return DEFAULT_MIXER_SETTINGS;
   const autoBalance = 'autoBalance' in raw ? raw.autoBalance : undefined;
   const resetOnPageChange = 'resetOnPageChange' in raw ? raw.resetOnPageChange : undefined;
+  const targetLevelDb = 'targetLevelDb' in raw ? raw.targetLevelDb : undefined;
   const updatedAt = 'updatedAt' in raw ? raw.updatedAt : undefined;
   return {
     autoBalance:
@@ -39,6 +50,10 @@ export const normalizeMixerSettings = (raw: unknown): MixerSettings => {
       typeof resetOnPageChange === 'boolean'
         ? resetOnPageChange
         : DEFAULT_MIXER_SETTINGS.resetOnPageChange,
+    targetLevelDb:
+      typeof targetLevelDb === 'number' && Number.isFinite(targetLevelDb)
+        ? clampDb(targetLevelDb, MIXER_TARGET_LEVEL_RANGE.min, MIXER_TARGET_LEVEL_RANGE.max)
+        : DEFAULT_MIXER_SETTINGS.targetLevelDb,
     updatedAt:
       typeof updatedAt === 'number' && Number.isFinite(updatedAt) && updatedAt >= 0
         ? updatedAt

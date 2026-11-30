@@ -288,7 +288,8 @@ h3 {
   width: 100%;
 }
 
-.parameter-slider input[type='range']:disabled {
+.parameter-slider input[type='range']:disabled,
+.parameter-slider input[type='range'][aria-disabled='true'] {
   cursor: not-allowed;
 }
 

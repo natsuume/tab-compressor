@@ -1,9 +1,15 @@
 import { useId } from 'react';
-import type { MixerSettings, MixerSettingsInput } from '@/shared/mixer-settings';
+import {
+  MIXER_TARGET_LEVEL_RANGE,
+  type MixerSettings,
+  type MixerSettingsInput,
+} from '@/shared/mixer-settings';
+import { useDraftValue } from '../hooks/useDraftValue';
 import type { MeterValues } from '../hooks/useMeterStream';
 import type { MixerTab, MixerTabsStatus } from '../hooks/useMixerTabs';
 import { MixerSettingToggle } from './MixerSettingToggle';
 import { MixerTabRow } from './MixerTabRow';
+import { ParameterSlider } from './ParameterSlider';
 
 type MixerPanelProps = {
   status: MixerTabsStatus;
@@ -14,6 +20,8 @@ type MixerPanelProps = {
   settings: MixerSettings;
   // 設定の読み込みが終わったか。終わるまでは設定の切り替えを受け付けない
   isSettingsReady: boolean;
+  // 設定の保存がすべて終わり、保存した値が settings に届いているか
+  isSettingsSaveReflected: boolean;
   // 変えた項目だけを渡す
   onSettingsChange: (patch: Partial<MixerSettingsInput>) => void;
   onOffsetChange: (tabId: number, offsetDb: number) => void;
@@ -56,8 +64,9 @@ const MixerTabList = ({ status, tabs, currentTabId, meters, onOffsetChange }: Mi
 };
 
 // コンプレッサー ON のタブの音量バランスを揃えるミキサー。
-// 先頭に全タブ共通の設定 (自動追従・別ページへの移動でのリセット) の切り替え、その下にタブごとの行を並べる。
-// 設定の読み込みが終わるまでは、どちらの切り替えも受け付けない。
+// 先頭に全タブ共通の設定 (自動追従・目標の音量・別ページへの移動でのリセット)、その下にタブごとの行を並べる。
+// 設定の読み込みが終わるまでは、どの設定の変更も受け付けない。
+// 目標の音量は自動追従が OFF の間も変えられる (ON にする前に用意しておけるようにする)。
 export const MixerPanel = ({
   status,
   tabs,
@@ -65,25 +74,44 @@ export const MixerPanel = ({
   meters,
   settings,
   isSettingsReady,
+  isSettingsSaveReflected,
   onSettingsChange,
   onOffsetChange,
 }: MixerPanelProps) => {
   const disabledReasonId = useId();
-  const toggleDisabled = !isSettingsReady;
+  const settingsDisabled = !isSettingsReady;
+  // 目標の音量のスライダーは、保存の往復を待たずに入力した値を表示する
+  const targetLevel = useDraftValue(settings.targetLevelDb, isSettingsSaveReflected);
 
   return (
     <div className="mixer-panel">
       <MixerSettingToggle
         checked={settings.autoBalance}
-        disabled={toggleDisabled}
+        disabled={settingsDisabled}
         disabledReasonId={disabledReasonId}
         label="音量バランスを自動で揃える"
-        description="音が出ているタブの音量の中央値に、各タブの音量を寄せます。オフセットはその上に加算されます"
+        description="各タブの音量を目標の音量に寄せます。大きいタブはすぐに下げ、小さいタブはゆっくり上げます。オフセットはその上に加算されます"
         onChange={(autoBalance) => onSettingsChange({ autoBalance })}
+      />
+      <ParameterSlider
+        label="目標の音量"
+        value={targetLevel.value}
+        min={MIXER_TARGET_LEVEL_RANGE.min}
+        max={MIXER_TARGET_LEVEL_RANGE.max}
+        step={MIXER_TARGET_LEVEL_RANGE.step}
+        unit={MIXER_TARGET_LEVEL_RANGE.unit}
+        precision={0}
+        disabled={settingsDisabled}
+        disabledReasonId={disabledReasonId}
+        description="音量バランスを自動で揃えるときに、各タブを寄せる音量です。手動 Makeup とオフセットを掛ける前の音量で表します"
+        onChange={(targetLevelDb) => {
+          targetLevel.setDraft(targetLevelDb);
+          onSettingsChange({ targetLevelDb });
+        }}
       />
       <MixerSettingToggle
         checked={settings.resetOnPageChange}
-        disabled={toggleDisabled}
+        disabled={settingsDisabled}
         disabledReasonId={disabledReasonId}
         label="別ページへ移動したらオフセットと自動補正をリセットする"
         description="コンプレッサーが ON のタブで別のページへ移動すると (同じページの再読み込みは除く)、そのタブのオフセットを 0 dB に戻し、自動補正を計測し直します"
