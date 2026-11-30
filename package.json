@@ -1,7 +1,7 @@
 {
-  "name": "tab-compressor",
-  "version": "0.4.0",
-  "description": "タブ単位で音声コンプレッサーを適用する Chrome 拡張",
+  "name": "tab-volume-balancer",
+  "version": "0.5.0",
+  "description": "タブ単位で大きすぎる音を抑え、複数タブの音量を揃える Chrome 拡張",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
-    "test": "vitest run"
+    "test": "vitest run",
+    "icons": "node scripts/generate-icons.ts"
   },
   "packageManager": "pnpm@10.33.0",
   "dependencies": {
@@ -21,6 +22,7 @@
   "devDependencies": {
     "@crxjs/vite-plugin": "^2.4.0",
     "@eslint/js": "^10.0.1",
+    "@resvg/resvg-js": "^2.6.2",
     "@stylistic/eslint-plugin": "^5.10.0",
     "@types/chrome": "^0.1.40",
     "@types/node": "^25.6.0",

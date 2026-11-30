@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!--
+    16px の PNG の元。icon.svg をそのまま 16px に縮小すると、溝 (16px では幅 1px) とつまみの縁が
+    画素の境界から 0.5px ずれて 2 画素にまたがり、ぼやける。そのため同じ図柄を 1 単位 = 1px の格子で描き直している。
+    溝は 1px、つまみは 3 x 2px。幅 1px の溝 3 本を左右対称に置く方法が無いため、図柄の中心は 0.5px 左に寄る。
+  -->
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4bb378"/>
+      <stop offset="1" stop-color="#2f8a55"/>
+    </linearGradient>
+  </defs>
+  <rect width="16" height="16" rx="3.5" fill="url(#background)"/>
+  <g shape-rendering="crispEdges">
+    <!-- フェーダーの溝 -->
+    <g fill="#23603c">
+      <rect x="3" y="2" width="1" height="12"/>
+      <rect x="7" y="2" width="1" height="12"/>
+      <rect x="11" y="2" width="1" height="12"/>
+    </g>
+    <!-- つまみより下の、音量のレベルを表す明るい部分 -->
+    <g fill="#bde6cc">
+      <rect x="3" y="9" width="1" height="5"/>
+      <rect x="7" y="9" width="1" height="5"/>
+      <rect x="11" y="9" width="1" height="5"/>
+    </g>
+    <!-- つまみ -->
+    <g fill="#ffffff">
+      <rect x="2" y="7" width="3" height="2"/>
+      <rect x="6" y="7" width="3" height="2"/>
+      <rect x="10" y="7" width="3" height="2"/>
+    </g>
+  </g>
+</svg>

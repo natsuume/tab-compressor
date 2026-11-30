@@ -27,7 +27,7 @@ export const markTabManuallyDisabled = async (tabId: number): Promise<void> => {
   try {
     await chrome.storage.local.set({ [manuallyDisabledTabKey(tabId)]: true });
   } catch (err) {
-    console.warn('[tab-compressor] failed to record manual OFF', err);
+    console.warn('[tab-volume-balancer] failed to record manual OFF', err);
   }
 };
 
@@ -35,7 +35,7 @@ export const unmarkTabManuallyDisabled = async (tabId: number): Promise<void> =>
   try {
     await chrome.storage.local.remove(manuallyDisabledTabKey(tabId));
   } catch (err) {
-    console.warn('[tab-compressor] failed to clear manual OFF record', err);
+    console.warn('[tab-volume-balancer] failed to clear manual OFF record', err);
   }
 };
 
@@ -45,7 +45,7 @@ export const clearManuallyDisabledTabs = async (): Promise<void> => {
     const keys = Object.keys(all).filter((key) => key.startsWith(MANUALLY_DISABLED_TAB_KEY_PREFIX));
     if (keys.length > 0) await chrome.storage.local.remove(keys);
   } catch (err) {
-    console.warn('[tab-compressor] failed to clear manual OFF records', err);
+    console.warn('[tab-volume-balancer] failed to clear manual OFF records', err);
   }
 };
 

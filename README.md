@@ -1,6 +1,8 @@
-# tab-compressor
+# Tab Volume Balancer
 
-タブ単位でコンプレッサーを適用する Chrome 拡張。YouTube 配信動画などで配信者の絶叫が過剰に大きい場合、上限を抑えて視聴しやすくする。
+タブ単位で音量を整える Chrome 拡張。YouTube 配信動画などで配信者の絶叫が過剰に大きい場合、タブごとのコンプレッサーで上限を抑えて視聴しやすくする。複数のタブで音を流すときは、ミキサーでタブ間の音量を揃える。
+
+旧名は Tab Compressor で、リポジトリー名は旧名の `tab-compressor` のままにしている。
 
 ## 特徴
 
@@ -23,7 +25,7 @@
 - React 19 + TypeScript (strict)
 - Vite 8 + `@crxjs/vite-plugin` + `@vitejs/plugin-react-swc`
 - ESLint 9 Flat Config (`typescript-eslint` strict + `@stylistic`)
-- Vitest (`src/shared/` の純粋関数の単体テスト)
+- Vitest (`src/shared/` と `scripts/` の純粋関数の単体テスト)
 - Manifest V3 / Offscreen Document / `chrome.tabCapture`
 
 ## 開発
@@ -35,6 +37,7 @@ pnpm typecheck      # tsc --noEmit
 pnpm lint           # eslint
 pnpm test           # vitest run (単体テスト)
 pnpm build          # 本番ビルド → dist/
+pnpm icons          # assets/icons/ の SVG からアイコンの PNG を作り直す → public/icons/
 ```
 
 ### 拡張を Chrome に読み込む
@@ -43,6 +46,13 @@ pnpm build          # 本番ビルド → dist/
 2. `chrome://extensions` を開き、右上の「デベロッパーモード」を ON
 3. 「パッケージ化されていない拡張機能を読み込む」→ `dist/` を選択
 4. YouTube 配信タブを開き、ツールバーの拡張アイコンから Popup を起動
+
+### アイコンを作り直す
+
+- アイコンの元は `assets/icons/` の SVG で、`icon.svg` から 32 / 48 / 128px、`icon-16.svg` から 16px の PNG を作る。`icon.svg` を 16px に縮小するとフェーダーの溝がぼやけるため、16px だけは 1px の格子で描き直した SVG を使う。図柄を変えるときは両方を直す
+- manifest は `public/icons/` の PNG を参照する (Chrome の manifest はアイコンに SVG を使えない)。SVG を直したら `pnpm icons` で PNG を作り直し、PNG もコミットする
+- 128px の PNG は、Chrome ウェブストアの指針に従って図柄を 96px に収め、周囲に 16px の透明な余白を付ける
+- `pnpm icons` は TypeScript のスクリプトを Node.js で直接実行するため、Node.js 22.18 以降 (23 系では 23.6 以降) が必要
 
 ### バージョンの上げ方
 
@@ -74,6 +84,9 @@ pnpm build          # 本番ビルド → dist/
 ## ディレクトリ構成
 
 ```
+assets/icons/     # アイコンの元の SVG
+public/icons/     # assets/icons/ から作ったアイコンの PNG (pnpm icons で作り直す)
+scripts/          # 開発用のスクリプト (アイコンの PNG の生成)
 src/
 ├── background/   # Service Worker：メッセージハブ、Offscreen 管理、tabs ライフサイクル
 ├── offscreen/    # AudioGraph：tabId ごとの source/compressor/mixer/limiter/analyser、自動 Makeup・ミキサーの更新とメーター配信を行う処理ループ
@@ -85,7 +98,6 @@ src/
 
 - Chrome 116 以降が必要（Service Worker で `chrome.tabCapture.getMediaStreamId()` を呼び、得た ID を Offscreen Document の `getUserMedia()` で使う構成が、Chrome 116 以降で使えるため）
 - `chrome.storage.session` を使用するため、ブラウザ再起動で設定は破棄される（仕様）
-- アイコン画像は未同梱。必要に応じて `public/icons/` に配置し、`manifest.config.ts` の `icons` を復活させてください
 - 別オリジンのページへ遷移した後にキャプチャが失われた場合は、activeTab の付与が切れているため自動復旧できず OFF に戻る (popup から再度 ON にする)
 - 自動有効化では、タブを開いただけでは ON にならない。`chrome.tabCapture` はユーザーが拡張を呼び出した (アイコンのクリック等) タブでしか使えないため、各タブで 1 回 popup を開く必要がある
 - ミキサーの対象はコンプレッサーが ON のタブだけ。OFF のタブは popup を閉じるとキャプチャを解放するため、音量を揃えられない
