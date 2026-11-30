@@ -385,18 +385,22 @@ const turnOffTab = async (tabId: number): Promise<void> => {
 // 記録の有無で判定できる。Offscreen Document の有無だけで判定すると、ON のタブが複数あるときに、
 // 最初のタブの再キャプチャで作り直された Offscreen Document を見て、残りのタブを見逃す。
 // ON にする処理は、グラフを記録してから状態を保存するので、ロックの外から ON の途中の状態は見えない。
-// 呼び出し側で withTabLock を取ること。
-const reconcileLostCapture = async (tabId: number): Promise<void> => {
-  const state = await loadTabState(tabId);
-  if (state?.enabled !== true) return;
+// state には呼び出し側が読んだ TabState を渡す。再キャプチャか降格を試みたら true (TabState が
+// 変わっていることがあるので、呼び出し側は読み直す)。呼び出し側で withTabLock を取ること。
+const reconcileLostCapture = async (
+  tabId: number,
+  state: TabState | undefined,
+): Promise<boolean> => {
+  if (state?.enabled !== true) return false;
   await syncMonitoredTabsIfStale();
-  if (await isMonitoredTab(tabId)) return;
+  if (await isMonitoredTab(tabId)) return false;
   try {
     await attachOrToggleGraph(tabId, normalizeCompressorParams(state.params), true);
   } catch (err) {
     console.warn('[tab-volume-balancer] reattach after capture loss failed', err);
     await demoteToOffAndCleanup(tabId);
   }
+  return true;
 };
 
 // タブのツールバーのバッジを、保存済みの状態と音が出ているかから付け直す。
@@ -406,12 +410,9 @@ const reconcileLostCapture = async (tabId: number): Promise<void> => {
 // タブが閉じられた後などで失敗してもログだけ出す (例外は投げない)。
 const refreshTabBadge = async (tabId: number): Promise<void> => {
   try {
-    await reconcileLostCapture(tabId);
-    const [tab, prev, autoOff] = await Promise.all([
-      chrome.tabs.get(tabId),
-      loadTabState(tabId),
-      isTabAutoOff(tabId),
-    ]);
+    const stored = await loadTabState(tabId);
+    const prev = (await reconcileLostCapture(tabId, stored)) ? await loadTabState(tabId) : stored;
+    const [tab, autoOff] = await Promise.all([chrome.tabs.get(tabId), isTabAutoOff(tabId)]);
     const audible = tab.audible === true;
     // 「!」は音を出している未操作のタブにしか出ないので、それ以外のタブでは自動有効化の設定や
     // My Presets を読まない (ページの読み込みのたびに全タブで呼ばれるため)。
@@ -668,19 +669,18 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
       return await withTabLock(raw.tabId, async () => {
         switch (raw.type) {
           case 'ENABLE_TAB': {
-            // MONITOR_TAB の自動有効化が attach している間も popup の ON ボタンは押せるため、
-            // ENABLE_TAB がロック待ちの後に届くことがある。そのとき raw.params は popup が
-            // 持つ古い既定値なので、既に ON になっている TabState の presetId と組み合わせると
-            // presetId と params が食い違う。既に ON なら保存済みの params を使う。
+            // TabState があるタブでは、raw.params ではなく保存済みの presetId / params で ON にする。
+            // raw.params は popup が手元に持つ値で、次の場合に古いことがあり、保存済みの presetId と食い違うため。
+            // - MONITOR_TAB の自動有効化が attach している間に ON ボタンを押し、ENABLE_TAB がロック待ちの後に
+            //   届いたとき (raw.params は popup の既定値)
+            // - popup の保存 (SAVE_TAB_SETTINGS) がロックに並んでいる間に ON ボタンを押したとき
+            // 未操作のタブだけ raw.params (popup の既定のプリセット) を使う。
             await withBadgeRefresh(raw.tabId, async () => {
               const prev = await loadTabState(raw.tabId);
-              const params =
-                prev?.enabled === true ? normalizeCompressorParams(prev.params) : raw.params;
-              await turnOnTab(raw.tabId, prev, {
-                enabled: true,
-                presetId: prev?.presetId ?? DEFAULT_PRESET_ID,
-                params,
-              });
+              const next: TabState = prev !== undefined
+                ? resolveTurnOnState(prev, null)
+                : { enabled: true, presetId: DEFAULT_PRESET_ID, params: raw.params };
+              await turnOnTab(raw.tabId, prev, next);
             });
             return { ok: true };
           }
@@ -833,6 +833,8 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
 // タブのキャプチャが止まったときにバッジを付け直す。付け直しの前の reconcileLostCapture が、
 // Offscreen Document がクラッシュなどで消えて GRAPH_LOST が届かなかったタブを見つけ、再キャプチャするか
 // 自動 OFF に降格する。グラフを破棄したとき (OFF への切り替えなど) にも届くが、付け直すだけなので害はない。
+// この構成 (getMediaStreamId で得た ID を Offscreen Document で使う) でこのイベントが届くかは確かめていない。
+// 届かなくても、音の変化やナビゲーションなどのほかの契機で付け直すときに同じ突き合わせを行う。
 chrome.tabCapture.onStatusChanged.addListener((info) => {
   if (info.status !== 'stopped' && info.status !== 'error') return;
   void refreshTabBadgeWithLock(info.tabId);

@@ -91,9 +91,13 @@ export const useTabState = (tabId: number | null): UseTabStateResult => {
   // タブのロックの中で enabled を変えるので、popup が storage を読んでから書くまでの間に enabled が変わると、
   // 古い enabled で書き戻してしまう。SW が同じロックの中で、保存の直前に読んだ enabled と合わせて保存する。
   // next.enabled は使わない (enabled を変えるのは ENABLE_TAB / DISABLE_TAB などの ON / OFF の処理だけ)。
+  // 手元の presetId / params は、SW の保存を待たずにすぐ更新する。storage の変更の通知はロックに並んだ保存の
+  // 後に届くので、それを待つと、続けて別のパラメーターを変えたときに古い params を元に組み立てて、
+  // 先の変更を古い値で戻してしまうため。
   const setState = useCallback(
     async (next: TabState) => {
       if (tabId === null) return;
+      setStateLocal((current) => ({ ...current, presetId: next.presetId, params: next.params }));
       await sendMessage({
         type: 'SAVE_TAB_SETTINGS',
         tabId,
