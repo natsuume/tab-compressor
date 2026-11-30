@@ -87,13 +87,16 @@ export const runMixerTick = (
       entry.mixerOffsetDb,
       autoBalance,
     );
-    // 音が出ていない間は段差が聞こえないので、短い時定数で反映する。一時停止中に外した正の補正が、
-    // 時定数の分だけ GainNode に残ったまま再開の音に掛からないようにする。
+    // 計測済みのタブで無音が続いている間は段差が聞こえないので、短い時定数で反映する。一時停止中に外した
+    // 正の補正が、時定数の分だけ GainNode に残ったまま再開の音に掛からないようにする。
+    // 未計測のタブ (ON にした直後や、別ページへの移動でリセットした直後) は音が出ていることがあるので、
+    // 通常の時定数のままにする。
+    const silentAfterMeasured = !sounding && entry.loudnessState.loudnessDb !== null;
     setMixerGainDb(
       entry.graph,
       mixerGainDb,
       entry.graph.compressor.context.currentTime,
-      sounding ? MIXER_APPLY_SMOOTHING_SEC : MIXER_SILENT_APPLY_SMOOTHING_SEC,
+      silentAfterMeasured ? MIXER_SILENT_APPLY_SMOOTHING_SEC : MIXER_APPLY_SMOOTHING_SEC,
     );
     results.set(entry.tabId, {
       mixerAutoDb: autoBalance ? entry.autoBalanceGainDb : null,

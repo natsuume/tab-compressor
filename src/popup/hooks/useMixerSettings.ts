@@ -15,6 +15,8 @@ export type UseMixerSettingsResult = {
   settings: MixerSettings;
   // storage からの初回読み込みが終わったか (失敗した場合も既定値で true になる)
   isReady: boolean;
+  // update で始めた保存のうち、終わっていないものが 1 件以上あるか (失敗した保存も、終わった時点で数えなくなる)
+  isSaving: boolean;
   // 変えたい項目だけを渡す。渡さなかった項目は storage の最新値を残し、保存時刻 (updatedAt) は update が付ける
   update: (patch: Partial<MixerSettingsInput>) => Promise<void>;
 };
@@ -26,6 +28,9 @@ export type UseMixerSettingsResult = {
 export const useMixerSettings = (): UseMixerSettingsResult => {
   const [settings, setSettings] = useState<MixerSettings>(DEFAULT_MIXER_SETTINGS);
   const [isReady, setIsReady] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  // 終わっていない保存の件数。isSaving は、この件数が 0 より大きいかを画面に伝えるための state
+  const pendingSaveCountRef = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -63,6 +68,8 @@ export const useMixerSettings = (): UseMixerSettingsResult => {
   const updateQueueRef = useRef<Promise<unknown>>(Promise.resolve());
 
   const update = useCallback((patch: Partial<MixerSettingsInput>): Promise<void> => {
+    pendingSaveCountRef.current += 1;
+    setIsSaving(true);
     const saved = updateQueueRef.current.then(async () => {
       // 変えない項目と版数は、画面の state ではなく storage の最新値から決める
       // (別の popup が先に保存している場合も、その値を残して版数をそれより大きくするため)。
@@ -76,11 +83,15 @@ export const useMixerSettings = (): UseMixerSettingsResult => {
       return settingsToSave;
     });
     updateQueueRef.current = saved.catch(() => undefined);
+    void saved.catch(() => undefined).finally(() => {
+      pendingSaveCountRef.current -= 1;
+      if (pendingSaveCountRef.current === 0) setIsSaving(false);
+    });
     return saved.then(async (settingsToSave) => {
       const message: Msg = { type: 'UPDATE_MIXER_SETTINGS', settings: settingsToSave };
       await chrome.runtime.sendMessage(message);
     });
   }, []);
 
-  return { settings, isReady, update };
+  return { settings, isReady, isSaving, update };
 };
