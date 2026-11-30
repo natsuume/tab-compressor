@@ -92,7 +92,7 @@ pnpm icons          # assets/icons/ の SVG からアイコンの PNG を作り�
 
 - **Service Worker**: `chrome.tabCapture.getMediaStreamId({ targetTabId })` で streamId を発行し Offscreen に引き渡す
 - **Offscreen Document**: `getUserMedia` で MediaStream を取得し、ON のタブでは `source → inputAnalyser → compressor → compressorOutputAnalyser → makeupGain → autoMakeupGain → mixerGain → limiter → limiterCompensationGain → outputAnalyser → destination` を構築。30Hz の処理ループで、各タブの自動 Makeup と全タブ分のミキサーの更新、メーター配信を行う
-- **Popup**: `chrome.storage.session` を真実の情報源として購読・更新。メーターは `BroadcastChannel` 経由で受信
+- **Popup**: `chrome.storage.session` を真実の情報源として購読する。タブの ON / OFF とコンプレッサーの設定の変更は Service Worker に送り、Service Worker がタブごとのロックの中で保存する。メーターは `BroadcastChannel` 経由で受信する
 
 ## ディレクトリ構成
 

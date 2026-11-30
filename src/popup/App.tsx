@@ -49,8 +49,8 @@ export const App = () => {
     }
   }, [state.enabled, enable, disable]);
 
-  // setState が storage 書き込みと UPDATE_PARAMS 送信 (enabled 時) の両方を担う。
-  // ここで別途 updateParams を呼ぶと同一 params の UPDATE_PARAMS が二重送信される。
+  // setState が保存とグラフへの反映 (SW への SAVE_TAB_SETTINGS) の両方を担う。
+  // ここで別途 params の反映を依頼すると、同じ params をグラフへ二重に送ることになる。
   const handleParamsChange = useCallback(
     (params: CompressorParams) => {
       void setState({ ...state, presetId: 'custom', params });

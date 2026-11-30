@@ -86,21 +86,20 @@ export const useTabState = (tabId: number | null): UseTabStateResult => {
     await sendMessage({ type: 'APPLY_AUTO_ENABLE', tabId });
   }, [tabId]);
 
+  // presetId / params の保存とグラフへの反映は SW に依頼する (SAVE_TAB_SETTINGS)。popup は storage に直接書かない。
+  // SW の ON / OFF の処理 (ショートカット・右クリックメニューの切り替え、GRAPH_LOST 後の自動 OFF への降格) は
+  // タブのロックの中で enabled を変えるので、popup が storage を読んでから書くまでの間に enabled が変わると、
+  // 古い enabled で書き戻してしまう。SW が同じロックの中で、保存の直前に読んだ enabled と合わせて保存する。
+  // next.enabled は使わない (enabled を変えるのは ENABLE_TAB / DISABLE_TAB などの ON / OFF の処理だけ)。
   const setState = useCallback(
     async (next: TabState) => {
       if (tabId === null) return;
-      const key = tabStorageKey(tabId);
-      // popup から enabled を勝手に書き換えない: storage の最新 enabled で merge する。
-      // SW の auto-OFF (GRAPH_LOST 後の再 attach 失敗で enabled=false に降格) と popup スライダー操作が
-      // 並行発生したときに、popup 側の古い state.enabled=true で書き戻して降格を
-      // resurrect しないため。enabled の変更は ENABLE_TAB / DISABLE_TAB だけが行う。
-      const stored = await chrome.storage.session.get(key);
-      const currentEnabled = (stored[key] as TabState | undefined)?.enabled ?? false;
-      const merged: TabState = { ...next, enabled: currentEnabled };
-      await chrome.storage.session.set({ [key]: merged });
-      if (currentEnabled) {
-        await sendMessage({ type: 'UPDATE_PARAMS', tabId, params: merged.params });
-      }
+      await sendMessage({
+        type: 'SAVE_TAB_SETTINGS',
+        tabId,
+        presetId: next.presetId,
+        params: next.params,
+      });
     },
     [tabId],
   );

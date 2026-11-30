@@ -6,7 +6,7 @@ import {
   type Msg,
 } from '@/shared/messages';
 import { MONITOR_PORT_PREFIX } from '@/shared/constants';
-import { parseTabStorageKey, tabStorageKey, type TabState } from '@/shared/tab-state';
+import { tabStorageKey, type TabState } from '@/shared/tab-state';
 import { normalizeCompressorParams, type CompressorParams } from '@/shared/compressor-params';
 import { DEFAULT_PRESET, DEFAULT_PRESET_ID } from '@/shared/presets';
 import { loadUserPresets, USER_PRESETS_STORAGE_KEY } from '@/shared/user-presets';
@@ -368,9 +368,9 @@ const turnOffTab = async (tabId: number): Promise<void> => {
       params,
     });
   }
-  // offscreen 往復の間に popup が params / presetId を直接 storage へ書いている
-  // ことがあるため、attach 前の prev ではなく書き込み直前に読み直した値へ
-  // enabled=false を重ねる (popup の更新を巻き戻さない)。
+  // 書き込みの直前に読み直した値へ enabled=false を重ねる。popup の presetId / params の保存
+  // (SAVE_TAB_SETTINGS) は同じタブのロックの中で行うので、ここでは食い違わないが、
+  // 保存済みの値をそのまま残すことを読み直しで明示する。
   const latest = await loadTabState(tabId);
   if (latest !== undefined) {
     await saveTabState(tabId, { ...latest, enabled: false });
@@ -379,12 +379,34 @@ const turnOffTab = async (tabId: number): Promise<void> => {
   await markTabManuallyDisabled(tabId);
 };
 
+// 保存済みの状態が ON なのに、記録しているグラフが無いタブ (Offscreen Document がクラッシュなどで消え、
+// GRAPH_LOST も届かずにキャプチャを失ったタブ) を、GRAPH_LOST と同じく再キャプチャし、失敗したら
+// 自動 OFF に降格する。Offscreen Document が無ければ syncMonitoredTabsIfStale が記録を消すので、
+// 記録の有無で判定できる。Offscreen Document の有無だけで判定すると、ON のタブが複数あるときに、
+// 最初のタブの再キャプチャで作り直された Offscreen Document を見て、残りのタブを見逃す。
+// ON にする処理は、グラフを記録してから状態を保存するので、ロックの外から ON の途中の状態は見えない。
+// 呼び出し側で withTabLock を取ること。
+const reconcileLostCapture = async (tabId: number): Promise<void> => {
+  const state = await loadTabState(tabId);
+  if (state?.enabled !== true) return;
+  await syncMonitoredTabsIfStale();
+  if (await isMonitoredTab(tabId)) return;
+  try {
+    await attachOrToggleGraph(tabId, normalizeCompressorParams(state.params), true);
+  } catch (err) {
+    console.warn('[tab-volume-balancer] reattach after capture loss failed', err);
+    await demoteToOffAndCleanup(tabId);
+  }
+};
+
 // タブのツールバーのバッジを、保存済みの状態と音が出ているかから付け直す。
+// 付け直す前に reconcileLostCapture でキャプチャの喪失を状態に反映し、圧縮されていないタブに「ON」を出さない。
 // 呼び出し側で withTabLock を取ること。ON にする処理の途中で読んだ古い状態で、
 // 処理の後に付けたバッジを上書きしないため。
-// バッジは表示だけのものなので、タブが閉じられた後などで失敗してもログだけ出す (例外は投げない)。
+// タブが閉じられた後などで失敗してもログだけ出す (例外は投げない)。
 const refreshTabBadge = async (tabId: number): Promise<void> => {
   try {
+    await reconcileLostCapture(tabId);
     const [tab, prev, autoOff] = await Promise.all([
       chrome.tabs.get(tabId),
       loadTabState(tabId),
@@ -414,6 +436,30 @@ const withBadgeRefresh = async <T>(tabId: number, fn: () => Promise<T>): Promise
     return await fn();
   } finally {
     await refreshTabBadge(tabId);
+  }
+};
+
+// popup のスライダー・プリセットの操作で、タブの presetId / params を保存し、ON ならグラフに反映する。
+// popup は storage に直接書かず、このメッセージで SW に依頼する。ショートカット・右クリックメニューの切り替えや
+// 自動 OFF への降格はタブのロックの中で enabled を変えるので、保存も同じロックの中で、直前に読んだ enabled と
+// 合わせて行う (popup が読んでから書くまでの間に変わった enabled を、古い値で書き戻さないため)。
+// グラフへの反映は ON のときだけ行う (OFF のタブは、ON にするときに保存済みの params で反映される)。
+// 呼び出し側で withTabLock を取ること。
+const saveTabSettings = async (
+  tabId: number,
+  presetId: TabState['presetId'],
+  params: CompressorParams,
+): Promise<void> => {
+  const latest = await loadTabState(tabId);
+  const next: TabState = { enabled: latest?.enabled === true, presetId, params };
+  await saveTabState(tabId, next);
+  // 未操作のタブで TabState ができると、自動有効化の対象から外れて「!」の対象でなくなる。
+  if (latest === undefined) await refreshTabBadge(tabId);
+  if (!next.enabled) return;
+  // 反映のためだけに Offscreen は作成しない (整合性だけ取ってから、グラフがあれば送る)。
+  await syncMonitoredTabsIfStale();
+  if (await isMonitoredTab(tabId)) {
+    await sendOrCleanupOnMissingGraph(tabId, { type: 'UPDATE_PARAMS', tabId, params });
   }
 };
 
@@ -573,7 +619,7 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
   const handle = async (): Promise<{ ok: boolean; error?: string }> => {
     try {
       // popup でミキサー設定を変えた直後に届く。storage への保存は送信元 (popup) が送信前に
-      // 行う契約 (UPDATE_PARAMS と同じ) なので、ここでは Offscreen への反映のみ行う。
+      // 行う契約なので、ここでは Offscreen への反映のみ行う。
       // Offscreen が無いときは反映先のグラフも無いので何もしない (次の SET_STREAM で
       // 保存済みの設定が渡る)。設定を送るためだけに Offscreen を作らないよう、先に存在を確かめる。
       if (raw.type === 'UPDATE_MIXER_SETTINGS') {
@@ -584,6 +630,12 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
       }
       if (!('tabId' in raw)) {
         return { ok: false, error: `unhandled type: ${raw.type}` };
+      }
+      // ロックを取る前に await しない。スライダーを続けて動かしたときのメッセージが、届いた順に
+      // ロックを取って保存されるようにするため (順番が入れ替わると古い params で上書きする)。
+      if (raw.type === 'SAVE_TAB_SETTINGS') {
+        await withTabLock(raw.tabId, () => saveTabSettings(raw.tabId, raw.presetId, raw.params));
+        return { ok: true };
       }
       // Offscreen から「track が ended して graph を捨てた」通知。tabCapture のキャプチャは
       // タブ内のページ遷移を跨いで維持される仕様なので、ここに到達するのは動画停止・
@@ -636,24 +688,8 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
             await withBadgeRefresh(raw.tabId, () => turnOffTab(raw.tabId));
             return { ok: true };
           }
-          case 'UPDATE_PARAMS': {
-            // storage への保存は送信元 (useTabState.setState) が送信前に行う契約。
-            // ここで load→save し直すと、(1) プリセット選択直後の presetId を
-            // 'custom' 等で巻き戻す (2) 連続スライダー操作時に古い params で
-            // 新しい書き込みを一瞬上書きする flap を生む、ため再保存しない。
-            // このハンドラの責務は offscreen への適用のみ。
-            if (await isMonitoredTab(raw.tabId)) {
-              // enabled/bypass どちらでも makeupGain に manualMakeupGainDb が反映される。
-              await sendOrCleanupOnMissingGraph(raw.tabId, {
-                type: 'UPDATE_PARAMS',
-                tabId: raw.tabId,
-                params: raw.params,
-              });
-            }
-            return { ok: true };
-          }
           case 'UPDATE_MIXER_OFFSET': {
-            // storage への保存は送信元 (popup) が送信前に行う契約 (UPDATE_PARAMS と同じ)。
+            // storage への保存は送信元 (popup) が送信前に行う契約。
             // このハンドラの責務は Offscreen への反映のみ。
             // Offscreen にはメッセージの値ではなく、storage から読み直した値を送る。popup の保存と
             // このメッセージの到着の間に、別ページへの移動によるリセット (SW が 0 dB を保存) が
@@ -794,31 +830,16 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   void refreshTabBadgeWithLock(tabId);
 });
 
-// 自動有効化の設定と My Presets が変わると、「!」を出すタブ (自動有効化の対象のタブ) が変わる。
-// また、popup はスライダーやプリセットの操作で TabState を直接 session に保存する。未操作のタブで
-// TabState ができると自動有効化の対象から外れるので、そのタブのバッジも付け直す。
-// バッジが変わりうるのは TabState ができたときと enabled が変わったときだけなので、それ以外の保存
-// (スライダーを動かすたびの params の保存) では付け直さない。付け直しは UPDATE_PARAMS と同じタブの
-// ロックに並ぶため、スライダー操作のたびに付け直すと音声への反映が遅れる。
-// タブを閉じて TabState が消えたときは、付け直すバッジが無いので何もしない。
-const isBadgeAffectingTabStateChange = (change: chrome.storage.StorageChange): boolean => {
-  const oldState = change.oldValue as TabState | undefined;
-  const newState = change.newValue as TabState | undefined;
-  if (newState === undefined) return false;
-  if (oldState === undefined) return true;
-  return oldState.enabled !== newState.enabled;
-};
+// タブのキャプチャが止まったときにバッジを付け直す。付け直しの前の reconcileLostCapture が、
+// Offscreen Document がクラッシュなどで消えて GRAPH_LOST が届かなかったタブを見つけ、再キャプチャするか
+// 自動 OFF に降格する。グラフを破棄したとき (OFF への切り替えなど) にも届くが、付け直すだけなので害はない。
+chrome.tabCapture.onStatusChanged.addListener((info) => {
+  if (info.status !== 'stopped' && info.status !== 'error') return;
+  void refreshTabBadgeWithLock(info.tabId);
+});
 
+// 自動有効化の設定と My Presets が変わると、「!」を出すタブ (自動有効化の対象のタブ) が変わる。
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'session') {
-    for (const [key, change] of Object.entries(changes)) {
-      const tabId = parseTabStorageKey(key);
-      if (tabId !== null && isBadgeAffectingTabStateChange(change)) {
-        void refreshTabBadgeWithLock(tabId);
-      }
-    }
-    return;
-  }
   if (area !== 'local') return;
   if (!(AUTO_ENABLE_SETTINGS_STORAGE_KEY in changes) && !(USER_PRESETS_STORAGE_KEY in changes)) return;
   void refreshAudibleTabBadges();
