@@ -18,16 +18,35 @@ export type IconSpec = {
 // 48 (拡張機能の管理画面)、128 (インストール時と Chrome ウェブストア)。
 // Chrome ウェブストアの指針に従い、128px は図柄を 96px に収め、周囲に 16px の透明な余白を付ける。
 // https://developer.chrome.com/docs/webstore/images
-export const ICON_SPECS: readonly IconSpec[] = [];
+export const ICON_SPECS: readonly IconSpec[] = [
+  { size: 16, source: 'small', artSize: 16 },
+  { size: 32, source: 'standard', artSize: 32 },
+  { size: 48, source: 'standard', artSize: 48 },
+  { size: 128, source: 'standard', artSize: 96 },
+];
 
 // 出力する PNG のファイル名 (例: 16 → icon-16.png)。
-export const iconFileName = (_size: number): string => {
-  throw new Error('not implemented');
-};
+export const iconFileName = (size: number): string => `icon-${size}.png`;
+
+// ルート要素 (前後の空白は許容) の属性と中身を取り出す。中身は最後の </svg> の手前まで
+const ROOT_SVG_PATTERN = /^\s*<svg\b([^>]*)>([\s\S]*)<\/svg>\s*$/;
+const VIEW_BOX_PATTERN = /\bviewBox="([^"]+)"/;
 
 // 図柄の SVG を、一辺 canvasSize の透明なキャンバスの中央に一辺 artSize で配置した SVG を返す。
 // 返す SVG の width / height は canvasSize なので、そのまま canvasSize px の PNG に変換できる。
 // 元の SVG のルート要素に viewBox が無い場合は、図柄の範囲が決まらないためエラーにする。
-export const placeOnCanvas = (_svg: string, _canvasSize: number, _artSize: number): string => {
-  throw new Error('not implemented');
+export const placeOnCanvas = (svg: string, canvasSize: number, artSize: number): string => {
+  const root = ROOT_SVG_PATTERN.exec(svg);
+  if (root === null) {
+    throw new Error('SVG のルート要素 (<svg>...</svg>) が見つかりません');
+  }
+  const [, rootAttributes = '', content = ''] = root;
+  const viewBox = VIEW_BOX_PATTERN.exec(rootAttributes)?.[1];
+  if (viewBox === undefined) {
+    throw new Error('SVG のルート要素に viewBox がありません');
+  }
+  const offset = (canvasSize - artSize) / 2;
+  // 外側の svg がキャンバス、内側の svg が図柄の配置先。内側の viewBox で元の座標系を artSize に縮小する
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${canvasSize}" height="${canvasSize}" viewBox="0 0 ${canvasSize} ${canvasSize}">`
+    + `<svg x="${offset}" y="${offset}" width="${artSize}" height="${artSize}" viewBox="${viewBox}">${content}</svg></svg>`;
 };
