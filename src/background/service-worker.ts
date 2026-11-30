@@ -390,13 +390,18 @@ const refreshTabBadge = async (tabId: number): Promise<void> => {
       loadTabState(tabId),
       isTabAutoOff(tabId),
     ]);
-    // TabState があるタブは自動有効化の対象外なので、設定などを読まずに null が返る。
-    const autoEnableState = await loadAutoEnableStateForUntouchedTab(tabId, prev);
+    const audible = tab.audible === true;
+    // 「!」は音を出している未操作のタブにしか出ないので、それ以外のタブでは自動有効化の設定や
+    // My Presets を読まない (ページの読み込みのたびに全タブで呼ばれるため)。
+    const awaitingAutoEnable =
+      audible &&
+      prev === undefined &&
+      (await loadAutoEnableStateForUntouchedTab(tabId, prev)) !== null;
     showTabBadge(tabId, decideTabBadge({
       enabled: prev?.enabled === true,
       autoOff,
-      awaitingAutoEnable: autoEnableState !== null,
-      audible: tab.audible === true,
+      awaitingAutoEnable,
+      audible,
     }));
   } catch (err) {
     console.warn('[tab-volume-balancer] tab badge refresh failed', err);
@@ -791,14 +796,26 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
 
 // 自動有効化の設定と My Presets が変わると、「!」を出すタブ (自動有効化の対象のタブ) が変わる。
 // また、popup はスライダーやプリセットの操作で TabState を直接 session に保存する。未操作のタブで
-// TabState ができると自動有効化の対象から外れるので、そのタブのバッジも付け直す
-// (Service Worker 自身の保存でも呼ばれるが、ロックの後で付け直すだけなので害はない)。
+// TabState ができると自動有効化の対象から外れるので、そのタブのバッジも付け直す。
+// バッジが変わりうるのは TabState ができたときと enabled が変わったときだけなので、それ以外の保存
+// (スライダーを動かすたびの params の保存) では付け直さない。付け直しは UPDATE_PARAMS と同じタブの
+// ロックに並ぶため、スライダー操作のたびに付け直すと音声への反映が遅れる。
 // タブを閉じて TabState が消えたときは、付け直すバッジが無いので何もしない。
+const isBadgeAffectingTabStateChange = (change: chrome.storage.StorageChange): boolean => {
+  const oldState = change.oldValue as TabState | undefined;
+  const newState = change.newValue as TabState | undefined;
+  if (newState === undefined) return false;
+  if (oldState === undefined) return true;
+  return oldState.enabled !== newState.enabled;
+};
+
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'session') {
     for (const [key, change] of Object.entries(changes)) {
       const tabId = parseTabStorageKey(key);
-      if (tabId !== null && change.newValue !== undefined) void refreshTabBadgeWithLock(tabId);
+      if (tabId !== null && isBadgeAffectingTabStateChange(change)) {
+        void refreshTabBadgeWithLock(tabId);
+      }
     }
     return;
   }
@@ -810,17 +827,33 @@ chrome.storage.onChanged.addListener((changes, area) => {
 // ショートカット・右クリックメニューからの ON / OFF の切り替え。popup を開いていないので、
 // 結果はバッジ (ON のタブの「ON」) で知らせ、失敗したら (キャプチャを始められなかったときなど)
 // 「ERR」を数秒出す。
+// popup が開いていないタブを OFF にする。popup のメーター用に bypass のグラフを残す必要が無いので、
+// グラフを破棄してキャプチャを解放する。破棄が確実に済んでから storage を OFF にする
+// (破棄に失敗したまま OFF を保存すると、OFF なのにキャプチャが残り、解放し直す契機も無くなるため)。
+// 破棄に失敗したら状態を変えずに例外を投げる (呼び出し側が「ERR」を出す)。呼び出し側で withTabLock を取ること。
+const turnOffTabAndReleaseCapture = async (tabId: number): Promise<void> => {
+  if (!(await tryDestroyGraph(tabId))) {
+    throw new Error('graph destroy failed on toggle off');
+  }
+  await removeMonitoredTab(tabId);
+  const latest = await loadTabState(tabId);
+  if (latest !== undefined) {
+    await saveTabState(tabId, { ...latest, enabled: false });
+  }
+  // popup の OFF (turnOffTab) と同じく、このタブを自動有効化の対象外にする。
+  await markTabManuallyDisabled(tabId);
+};
+
 // 呼び出し側で withTabLock を取ること。失敗したら例外を投げる。
 const toggleTabState = async (tabId: number): Promise<void> => {
   const prev = await loadTabState(tabId);
   if (decideToggleAction(prev) === 'turn-off') {
-    await turnOffTab(tabId);
-    // popup が開いていなければ、メーター用に残した bypass のグラフ (キャプチャ) を解放する。
-    // OFF への切り替えは済んでいるので、解放に失敗してもログだけ出す。
-    try {
-      await stopMonitoringIfBypass(tabId);
-    } catch (err) {
-      console.warn('[tab-volume-balancer] stop monitor after toggle off failed', err);
+    // popup が開いていれば、popup の OFF と同じくメーター用に bypass のグラフを残す
+    // (popup を閉じたときに port の切断で解放される)。
+    if (monitorPorts.has(tabId)) {
+      await turnOffTab(tabId);
+    } else {
+      await turnOffTabAndReleaseCapture(tabId);
     }
     return;
   }
