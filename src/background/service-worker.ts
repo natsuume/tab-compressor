@@ -889,10 +889,27 @@ registerToggleShortcutAndMenu((tabId) => {
 
 chrome.runtime.onInstalled.addListener(() => {
   createToggleContextMenu();
-  // 拡張の更新・再読み込みの後は、開いているタブのバッジを付け直す (TabState は消えているので、
-  // 「!」の対象になりうるのは音が出ているタブだけ)。
-  void refreshAudibleTabBadges();
 });
+
+// 拡張が有効になった後 (インストール・更新・再読み込み・無効からの再有効化・ブラウザの起動) に 1 回だけ、
+// 音が出ているタブのバッジを付け直す。この時点で TabState は無いので、「!」の対象になりうるのは
+// 音が出ているタブだけ。無効からの再有効化では onInstalled も onStartup も発火しないため、
+// chrome.storage.session (拡張の無効化・更新・再読み込みとブラウザの終了で消える) の印で 1 回目かを判定し、
+// Service Worker が起きるたびに全タブを調べ直さないようにする。
+const BADGES_INITIALIZED_KEY = '__tab_badges_initialized__';
+
+const refreshBadgesOncePerActivation = async (): Promise<void> => {
+  try {
+    const stored = await chrome.storage.session.get(BADGES_INITIALIZED_KEY);
+    if (stored[BADGES_INITIALIZED_KEY] === true) return;
+    await chrome.storage.session.set({ [BADGES_INITIALIZED_KEY]: true });
+    await refreshAudibleTabBadges();
+  } catch (err) {
+    console.warn('[tab-volume-balancer] initial tab badge refresh failed', err);
+  }
+};
+
+void refreshBadgesOncePerActivation();
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   void withTabLock(tabId, async () => {
@@ -918,6 +935,7 @@ chrome.runtime.onStartup.addListener(() => {
     // 手動 OFF の記録は捨てる。
     await clearManuallyDisabledTabs();
     await resetMonitoredTabs();
-    await refreshAudibleTabBadges();
+    // session を消すと付け直し済みの印も消えるので、改めて 1 回だけ付け直す。
+    await refreshBadgesOncePerActivation();
   })();
 });
