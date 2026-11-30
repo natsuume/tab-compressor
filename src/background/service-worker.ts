@@ -830,16 +830,6 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   void refreshTabBadgeWithLock(tabId);
 });
 
-// タブのキャプチャが止まったときにバッジを付け直す。付け直しの前の reconcileLostCapture が、
-// Offscreen Document がクラッシュなどで消えて GRAPH_LOST が届かなかったタブを見つけ、再キャプチャするか
-// 自動 OFF に降格する。グラフを破棄したとき (OFF への切り替えなど) にも届くが、付け直すだけなので害はない。
-// この構成 (getMediaStreamId で得た ID を Offscreen Document で使う) でこのイベントが届くかは確かめていない。
-// 届かなくても、音の変化やナビゲーションなどのほかの契機で付け直すときに同じ突き合わせを行う。
-chrome.tabCapture.onStatusChanged.addListener((info) => {
-  if (info.status !== 'stopped' && info.status !== 'error') return;
-  void refreshTabBadgeWithLock(info.tabId);
-});
-
 // 自動有効化の設定と My Presets が変わると、「!」を出すタブ (自動有効化の対象のタブ) が変わる。
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
@@ -961,4 +951,19 @@ chrome.runtime.onStartup.addListener(() => {
     // session を消すと付け直し済みの印も消えるので、改めて 1 回だけ付け直す。
     await refreshBadgesOncePerActivation();
   })();
+});
+
+// タブのキャプチャが止まったときにバッジを付け直す。付け直しの前の reconcileLostCapture が、
+// Offscreen Document がクラッシュなどで消えて GRAPH_LOST が届かなかったタブを見つけ、再キャプチャするか
+// 自動 OFF に降格する。グラフを破棄したとき (OFF への切り替えなど) にも届くが、付け直すだけなので害はない。
+// この構成 (getMediaStreamId で得た ID を Offscreen Document で使う) でこのイベントが届くか、また
+// Service Worker でこのイベントを使えるかは確かめていない。届かなくても、音の変化やナビゲーションなどの
+// ほかの契機で付け直すときに同じ突き合わせを行う。使えない環境で登録が例外を投げて、ほかのリスナーの
+// 登録を止めないよう、イベントがあるときだけ、モジュールの最後で登録する。
+// 型定義ではイベントは常にあることになっているので、実行時の有無を確かめるために undefined を含む型で受ける。
+const tabCaptureStatusChanged: typeof chrome.tabCapture.onStatusChanged | undefined =
+  chrome.tabCapture.onStatusChanged;
+tabCaptureStatusChanged?.addListener((info) => {
+  if (info.status !== 'stopped' && info.status !== 'error') return;
+  void refreshTabBadgeWithLock(info.tabId);
 });

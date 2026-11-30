@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Msg } from '@/shared/messages';
 import { normalizeCompressorParams } from '@/shared/compressor-params';
 import { DEFAULT_PRESET, DEFAULT_PRESET_ID } from '@/shared/presets';
@@ -35,6 +35,9 @@ export type UseTabStateResult = {
 export const useTabState = (tabId: number | null): UseTabStateResult => {
   const [state, setStateLocal] = useState<TabState>(() => createDefaultState());
   const [isReady, setIsReady] = useState(false);
+  // SW に保存を依頼して、まだ応答が無い setState の数。0 より大きい間は、手元の presetId / params が
+  // storage の値より新しい (storage の変更の通知は、ロックに並んだ古い保存のものが後から届くことがある)。
+  const pendingSavesRef = useRef(0);
 
   useEffect(() => {
     if (tabId === null) return;
@@ -60,8 +63,14 @@ export const useTabState = (tabId: number | null): UseTabStateResult => {
       if (area !== 'session') return;
       const change = changes[key];
       if (change === undefined) return;
-      const newValue = change.newValue as TabState | undefined;
-      setStateLocal(normalizeTabState(newValue));
+      const newValue = normalizeTabState(change.newValue as TabState | undefined);
+      // 保存の応答を待っている間は、古い保存の通知で手元の presetId / params を戻さないよう、
+      // enabled (SW の ON / OFF の処理が変える) だけを受け取る。応答がそろったら setState が読み直す。
+      if (pendingSavesRef.current > 0) {
+        setStateLocal((current) => ({ ...current, enabled: newValue.enabled }));
+        return;
+      }
+      setStateLocal(newValue);
     };
     chrome.storage.onChanged.addListener(onChanged);
 
@@ -94,16 +103,35 @@ export const useTabState = (tabId: number | null): UseTabStateResult => {
   // 手元の presetId / params は、SW の保存を待たずにすぐ更新する。storage の変更の通知はロックに並んだ保存の
   // 後に届くので、それを待つと、続けて別のパラメーターを変えたときに古い params を元に組み立てて、
   // 先の変更を古い値で戻してしまうため。
+  // 応答を待っている保存が無くなったら storage から読み直し、手元の値を保存済みの値にそろえる
+  // (保存に失敗したときや、待っている間に SW が presetId / params を変えたときのため)。
   const setState = useCallback(
     async (next: TabState) => {
       if (tabId === null) return;
       setStateLocal((current) => ({ ...current, presetId: next.presetId, params: next.params }));
-      await sendMessage({
-        type: 'SAVE_TAB_SETTINGS',
-        tabId,
-        presetId: next.presetId,
-        params: next.params,
-      });
+      pendingSavesRef.current += 1;
+      try {
+        await sendMessage({
+          type: 'SAVE_TAB_SETTINGS',
+          tabId,
+          presetId: next.presetId,
+          params: next.params,
+        });
+      } finally {
+        pendingSavesRef.current -= 1;
+        if (pendingSavesRef.current === 0) {
+          const key = tabStorageKey(tabId);
+          try {
+            const stored = await chrome.storage.session.get(key);
+            // 読み込みの間に次の操作が始まっていたら、その操作の応答の後に読み直す。
+            if (pendingSavesRef.current === 0) {
+              setStateLocal(normalizeTabState(stored[key] as TabState | undefined));
+            }
+          } catch {
+            // 読み直せなくても、次の storage の変更の通知でそろう。
+          }
+        }
+      }
     },
     [tabId],
   );
