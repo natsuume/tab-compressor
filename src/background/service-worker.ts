@@ -385,17 +385,37 @@ const turnOffTab = async (tabId: number): Promise<void> => {
 // 記録の有無で判定できる。Offscreen Document の有無だけで判定すると、ON のタブが複数あるときに、
 // 最初のタブの再キャプチャで作り直された Offscreen Document を見て、残りのタブを見逃す。
 // ON にする処理は、グラフを記録してから状態を保存するので、ロックの外から ON の途中の状態は見えない。
+// probeLiveGraph が true のとき (キャプチャの停止を受け取ったとき) は、記録があっても Offscreen に
+// SET_ENABLED を送って、グラフが実際に残っているかを確かめる。Offscreen が生きたままグラフだけが消え、
+// GRAPH_LOST が届かなかった場合は、記録が残っているため。SET_ENABLED は ON / OFF が変わらなければ
+// 配線をつなぎ直さず params を適用し直すだけなので、音には影響しない。毎回の付け直しで確かめると
+// Offscreen との往復が増えるので、キャプチャの停止のときだけにする。グラフが無い (no graph) とき以外の
+// 失敗 (通信のエラーなど) では、残っているかもしれないグラフを捨てないよう、何もしない。
 // state には呼び出し側が読んだ TabState を渡す。再キャプチャか降格を試みたら true (TabState が
 // 変わっていることがあるので、呼び出し側は読み直す)。呼び出し側で withTabLock を取ること。
 const reconcileLostCapture = async (
   tabId: number,
   state: TabState | undefined,
+  probeLiveGraph: boolean,
 ): Promise<boolean> => {
   if (state?.enabled !== true) return false;
   await syncMonitoredTabsIfStale();
-  if (await isMonitoredTab(tabId)) return false;
+  const params = normalizeCompressorParams(state.params);
+  if (await isMonitoredTab(tabId)) {
+    if (!probeLiveGraph) return false;
+    try {
+      await sendToOffscreen({ type: 'SET_ENABLED', tabId, enabled: true, params });
+      return false;
+    } catch (err) {
+      if (!(err instanceof OffscreenNoGraphError)) {
+        console.warn('[tab-volume-balancer] live graph probe failed', err);
+        return false;
+      }
+      await removeMonitoredTab(tabId);
+    }
+  }
   try {
-    await attachOrToggleGraph(tabId, normalizeCompressorParams(state.params), true);
+    await attachOrToggleGraph(tabId, params, true);
   } catch (err) {
     console.warn('[tab-volume-balancer] reattach after capture loss failed', err);
     await demoteToOffAndCleanup(tabId);
@@ -407,11 +427,13 @@ const reconcileLostCapture = async (
 // 付け直す前に reconcileLostCapture でキャプチャの喪失を状態に反映し、圧縮されていないタブに「ON」を出さない。
 // 呼び出し側で withTabLock を取ること。ON にする処理の途中で読んだ古い状態で、
 // 処理の後に付けたバッジを上書きしないため。
+// probeLiveGraph は reconcileLostCapture に渡す (キャプチャの停止を受け取ったときだけ true)。
 // タブが閉じられた後などで失敗してもログだけ出す (例外は投げない)。
-const refreshTabBadge = async (tabId: number): Promise<void> => {
+const refreshTabBadge = async (tabId: number, probeLiveGraph = false): Promise<void> => {
   try {
     const stored = await loadTabState(tabId);
-    const prev = (await reconcileLostCapture(tabId, stored)) ? await loadTabState(tabId) : stored;
+    const reconciled = await reconcileLostCapture(tabId, stored, probeLiveGraph);
+    const prev = reconciled ? await loadTabState(tabId) : stored;
     const [tab, autoOff] = await Promise.all([chrome.tabs.get(tabId), isTabAutoOff(tabId)]);
     const audible = tab.audible === true;
     // 「!」は音を出している未操作のタブにしか出ないので、それ以外のタブでは自動有効化の設定や
@@ -465,8 +487,8 @@ const saveTabSettings = async (
 };
 
 // タブの状態を変えない契機 (音の出始め・設定の変更など) でバッジを付け直す。
-const refreshTabBadgeWithLock = (tabId: number): Promise<void> =>
-  withTabLock(tabId, () => refreshTabBadge(tabId));
+const refreshTabBadgeWithLock = (tabId: number, probeLiveGraph = false): Promise<void> =>
+  withTabLock(tabId, () => refreshTabBadge(tabId, probeLiveGraph));
 
 // 音が出ているタブのバッジをまとめて付け直す。「!」は音が出ているタブにしか出ないので、
 // 自動有効化の設定や My Presets が変わったときはこれで足りる。
@@ -664,9 +686,11 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
         }));
         return { ok: true };
       }
-      // no-op で終わる可能性があるので Offscreen は作成しない。送信直前で必要なら作る。
-      await syncMonitoredTabsIfStale();
+      // ロックを取る前に await しない。ショートカット・右クリックメニューの切り替え (すぐにロックを取る) と
+      // popup の ON / OFF が重なっても、届いた順に処理されるようにするため。
       return await withTabLock(raw.tabId, async () => {
+        // no-op で終わる可能性があるので Offscreen は作成しない。送信直前で必要なら作る。
+        await syncMonitoredTabsIfStale();
         switch (raw.type) {
           case 'ENABLE_TAB': {
             // TabState があるタブでは、raw.params ではなく保存済みの presetId / params で ON にする。
@@ -874,7 +898,29 @@ const toggleTabState = async (tabId: number): Promise<void> => {
   // ショートカット・右クリックメニューの操作で activeTab が付与されているので、タイトルを取得できる。
   void recordTabTitle(tabId);
   const autoEnableState = await loadAutoEnableStateForUntouchedTab(tabId, prev);
-  await turnOnTab(tabId, prev, resolveTurnOnState(prev, autoEnableState));
+  try {
+    await turnOnTab(tabId, prev, resolveTurnOnState(prev, autoEnableState));
+  } catch (err) {
+    await releaseCaptureAfterFailedTurnOn(tabId);
+    throw err;
+  }
+};
+
+// ショートカット・右クリックメニューで ON にする途中で失敗したときに、始めたキャプチャを解放する。
+// turnOnTab は状態を保存する前にキャプチャを始めるので、保存に失敗すると、状態は OFF のまま圧縮だけが続く。
+// popup が開いていれば、閉じたときの port の切断で解放されるので、ここでは解放しない。
+// 状態が ON になっている (保存より後の処理で失敗した) ときも解放しない。
+// 元の失敗を呼び出し側に返すため、解放の失敗はログだけ出す。呼び出し側で withTabLock を取ること。
+const releaseCaptureAfterFailedTurnOn = async (tabId: number): Promise<void> => {
+  if (monitorPorts.has(tabId)) return;
+  try {
+    const latest = await loadTabState(tabId);
+    if (latest?.enabled === true) return;
+    if (!(await isMonitoredTab(tabId))) return;
+    if (await tryDestroyGraph(tabId)) await removeMonitoredTab(tabId);
+  } catch (err) {
+    console.warn('[tab-volume-balancer] release capture after failed turn on failed', err);
+  }
 };
 
 // 「ERR」の打ち切りと表示は、どちらもタブのロックの中で行う。同じタブの切り替えが重なっても、
@@ -965,5 +1011,5 @@ const tabCaptureStatusChanged: typeof chrome.tabCapture.onStatusChanged | undefi
   chrome.tabCapture.onStatusChanged;
 tabCaptureStatusChanged?.addListener((info) => {
   if (info.status !== 'stopped' && info.status !== 'error') return;
-  void refreshTabBadgeWithLock(info.tabId);
+  void refreshTabBadgeWithLock(info.tabId, true);
 });
