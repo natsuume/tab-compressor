@@ -27,9 +27,21 @@ export default defineManifest({
     service_worker: 'src/background/service-worker.ts',
     type: 'module',
   },
+  // キーボードショートカット。どちらも既定のキーは設定せず、ユーザーが chrome://extensions/shortcuts で割り当てる。
+  // - _execute_action: popup を開く (アイコンのクリックと同じ)
+  // - toggle-compressor: popup を開かずにタブのコンプレッサーを ON / OFF する
+  //   (src/background/toggle-shortcut-and-menu.ts の TOGGLE_COMMAND_NAME と一致させる)
+  // どちらの操作もそのタブに activeTab を付与するので、tabCapture でキャプチャを始められる。
+  commands: {
+    _execute_action: {},
+    'toggle-compressor': {
+      description: 'このタブのコンプレッサーを ON / OFF する',
+    },
+  },
   // webNavigation は、ミキサーの「別ページへ移動したらリセットする」設定で、pushState による
   // ページ内遷移 (history の URL の変更) も検知するために使う。
-  permissions: ['tabCapture', 'offscreen', 'storage', 'activeTab', 'webNavigation'],
+  // contextMenus は、popup を開かずにタブのコンプレッサーを ON / OFF する右クリックメニューに使う。
+  permissions: ['tabCapture', 'offscreen', 'storage', 'activeTab', 'webNavigation', 'contextMenus'],
   web_accessible_resources: [
     {
       resources: ['src/offscreen/offscreen.html'],

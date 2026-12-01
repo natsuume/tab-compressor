@@ -1,5 +1,6 @@
 import type { CompressorParams } from './compressor-params';
 import type { MixerSettings } from './mixer-settings';
+import type { ActivePresetRef } from './tab-state';
 
 // SET_STREAM でグラフと一緒に渡す、そのタブの手動オフセットと全タブ共通のミキサー設定。
 export type MixerStreamState = { offsetDb: number; settings: MixerSettings };
@@ -7,6 +8,10 @@ export type MixerStreamState = { offsetDb: number; settings: MixerSettings };
 export type Msg =
   | { type: 'ENABLE_TAB'; tabId: number; params: CompressorParams }
   | { type: 'DISABLE_TAB'; tabId: number }
+  // popup → SW: スライダー・プリセットの操作で、タブの presetId / params の保存とグラフへの反映を依頼する。
+  // enabled は変えない (SW が保存の直前に読んだ値を使う)
+  | { type: 'SAVE_TAB_SETTINGS'; tabId: number; presetId: ActivePresetRef; params: CompressorParams }
+  // SW → Offscreen: コンプレッサーの params をグラフに反映させる
   | { type: 'UPDATE_PARAMS'; tabId: number; params: CompressorParams }
   | { type: 'SET_STREAM'; tabId: number; streamId: string; params: CompressorParams; enabled: boolean; mixer: MixerStreamState }
   | { type: 'SET_ENABLED'; tabId: number; enabled: boolean; params: CompressorParams }

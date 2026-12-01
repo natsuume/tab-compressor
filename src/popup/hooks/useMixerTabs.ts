@@ -46,7 +46,7 @@ const extractMixerTabs = (stored: Record<string, unknown>): MixerTab[] => {
 
 // コンプレッサー ON のタブの一覧を chrome.storage.session から読み込み、変更のたびに読み直す。
 // setOffset は手動オフセットを storage へ保存してから、Offscreen へ反映するよう SW に
-// UPDATE_MIXER_OFFSET を送る (UPDATE_PARAMS と同じく「保存してから送る」)。
+// UPDATE_MIXER_OFFSET を送る (「保存してから送る」)。
 export const useMixerTabs = (): UseMixerTabsResult => {
   const [status, setStatus] = useState<MixerTabsStatus>('loading');
   const [tabs, setTabs] = useState<MixerTab[]>([]);
