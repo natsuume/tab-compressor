@@ -33,8 +33,9 @@ import { clampDb, meanSquareToDb } from './level-math';
 // 追従の向きのブロックにだけ速く反応する整流になり、ばらつきの上側 (または下側) に偏るため。
 // 速い平均が追従の向きと逆になったら (大きくなる向きの追従中に静かな区間が来たときなど) 追従モードを終え、
 // 通常の判定 (小さくなる向きなら保留) に戻る。保留を経ずに遅い平均が下がることはない。
-// 小さくなる向きの追従モードを始めるときは、直前の遅い平均を levelsBeforeDrop に覚えておき、その後に
-// 大きくなる向きの追従モードを始めたら、遅い平均を覚えた値まで一度に戻す。保留より長い静かな区間の後に
+// 小さくなる向きの追従モードを始めるときは、直前の遅い平均を levelsBeforeDrop に覚えておき、その後の
+// 大きくなる向きの追従モード中に直近の音量が覚えた値の近く (catchUpEnterDb 以内) まで戻ったら、遅い平均を
+// 覚えた値まで一度に戻す。保留より長い静かな区間の後に
 // 元の音量へ戻ったとき、遅い平均が速い平均を追って戻るまで (0.5〜1 秒) の間、静かな区間の間に上げた補正の
 // まま大きすぎる音が出るのを短くするため。覚えた値は levelsBeforeDropMemorySec (60 秒) を超えたら捨てる。
 // 音源そのものが静かになった後で別の大きい音源に変わったときに、古い音量を戻さないため。
@@ -162,7 +163,9 @@ export type TabLoudnessMeasurement = {
 // 計測値 1 ブロック分でタブの音量の状態を更新し、新しい状態オブジェクトを返す (引数は変更しない)。
 // どの場合も elapsedSec に dtSec を足す。そのうえで上から順に判定する。
 // 1. 足した後の elapsedSec が config.warmupSec 未満なら、それ以外のフィールドは据え置く
-// 2. 以降はどの場合も、levelsBeforeDrop を ageLevelsBeforeDrop で dtSec 秒分古くする
+// 2. 以降はどの場合も、levelsBeforeDrop を ageLevelsBeforeDrop で古くする。inputDb が config.gateDb 未満
+//    (無音) なら silenceDtSec 秒分、それ以外は dtSec 秒分。無音の間にタイマーが間引かれても、silentSec と
+//    同じく実際の時間に近い秒数で数えるため
 // 3. inputDb が config.gateDb 未満なら、silentSec に silenceDtSec (省略時は dtSec) を足す。足した後の silentSec が
 //    config.soundingHoldSec を超えたら catchUpDirection を null、dropPendingSec を 0 に戻し、
 //    fastLoudnessDb と recentLoudnessDb を loudnessDb、fastInputLoudnessDb と recentInputLoudnessDb を
@@ -178,8 +181,8 @@ export type TabLoudnessMeasurement = {
 //    d. dropPendingSec が 0 より大きければ (保留中)、2 つの遅い平均は据え置く。
 //       そうでなければ、updateSlowAverage で loudnessDb (balanceLevelDb と fastLoudnessDb から) と
 //       inputLoudnessDb (inputDb と fastInputLoudnessDb から) を更新する
-//    e. 大きくなる向きの追従モードを始めた (state.catchUpDirection が rising 以外で、b が rising) ときに
-//       levelsBeforeDrop があれば、restoreLevelsBeforeDrop で 2 つの遅い平均を覚えた値まで戻し、
+//    e. b が rising (大きくなる向きの追従モード中) で levelsBeforeDrop があり、直近の音量が覚えた値の近くまで
+//       戻っていれば (isBackToLevelsBeforeDrop)、restoreLevelsBeforeDrop で 2 つの遅い平均を覚えた値まで戻し、
 //       levelsBeforeDrop を null にする
 export const stepTabLoudness = (
   state: TabLoudnessState,
@@ -191,8 +194,13 @@ export const stepTabLoudness = (
   if (elapsedSec < config.warmupSec) {
     return { ...state, elapsedSec };
   }
-  const agedLevelsBeforeDrop = ageLevelsBeforeDrop(state.levelsBeforeDrop, dtSec, config);
-  if (inputDb < config.gateDb) {
+  const silent = inputDb < config.gateDb;
+  const agedLevelsBeforeDrop = ageLevelsBeforeDrop(
+    state.levelsBeforeDrop,
+    silent ? silenceDtSec : dtSec,
+    config,
+  );
+  if (silent) {
     const silentSec = state.silentSec + silenceDtSec;
     if (silentSec > config.soundingHoldSec) {
       return {
@@ -281,19 +289,25 @@ export const stepTabLoudness = (
       config,
     ),
   };
-  const startsRising = state.catchUpDirection !== 'rising' && catchUpDirection === 'rising';
-  return startsRising ? restoreLevelsBeforeDrop(updated) : updated;
+  const backToLevelsBeforeDrop =
+    catchUpDirection === 'rising'
+    && isBackToLevelsBeforeDrop(
+      updated.levelsBeforeDrop,
+      { recentLoudnessDb, recentInputLoudnessDb },
+      config,
+    );
+  return backToLevelsBeforeDrop ? restoreLevelsBeforeDrop(updated) : updated;
 };
 
-// stepTabLoudness の手順 2。覚えた値の経過秒に dtSec を足し、config.levelsBeforeDropMemorySec を超えたら
+// stepTabLoudness の手順 2。覚えた値の経過秒に elapsedSec を足し、config.levelsBeforeDropMemorySec を超えたら
 // null を返す。覚えていなければ (null) null のまま。
 const ageLevelsBeforeDrop = (
   levelsBeforeDrop: LevelsBeforeDrop | null,
-  dtSec: number,
+  elapsedSec: number,
   config: MixerConfig,
 ): LevelsBeforeDrop | null => {
   if (levelsBeforeDrop === null) return null;
-  const ageSec = levelsBeforeDrop.ageSec + dtSec;
+  const ageSec = levelsBeforeDrop.ageSec + elapsedSec;
   return ageSec > config.levelsBeforeDropMemorySec ? null : { ...levelsBeforeDrop, ageSec };
 };
 
@@ -307,6 +321,24 @@ const rememberLevelsBeforeDrop = (
   if (levelsBeforeDrop !== null) return levelsBeforeDrop;
   if (state.loudnessDb === null || state.inputLoudnessDb === null) return null;
   return { loudnessDb: state.loudnessDb, inputLoudnessDb: state.inputLoudnessDb, ageSec: 0 };
+};
+
+// stepTabLoudness の手順 5-e の判定。覚えた値があり、直近の音量と覚えた値の差 (recentInputLoudnessDb -
+// 覚えた inputLoudnessDb と recentLoudnessDb - 覚えた loudnessDb のうち絶対値の大きい方) が
+// -config.catchUpEnterDb 以上なら true。音量が覚えた値の近くまで戻っていないのに戻すと、遅い平均が実際の
+// 音量より catchUpEnterDb を超えて大きくなり、小さくなる向きの保留 (catchUpDropHoldSec) の間そのまま
+// 小さく鳴るため。戻した値を次の小さくなる向きの追従で覚え直し、古い音量が残り続けることも防ぐ。
+const isBackToLevelsBeforeDrop = (
+  levelsBeforeDrop: LevelsBeforeDrop | null,
+  recent: { recentLoudnessDb: number; recentInputLoudnessDb: number },
+  config: MixerConfig,
+): boolean => {
+  if (levelsBeforeDrop === null) return false;
+  const differenceDb = pickLargerDifference(
+    recent.recentInputLoudnessDb - levelsBeforeDrop.inputLoudnessDb,
+    recent.recentLoudnessDb - levelsBeforeDrop.loudnessDb,
+  );
+  return differenceDb >= -config.catchUpEnterDb;
 };
 
 // stepTabLoudness の手順 5-e。覚えた値があれば、2 つの遅い平均をそれぞれ覚えた値と今の値の大きい方にし、
