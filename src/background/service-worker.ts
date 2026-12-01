@@ -908,7 +908,10 @@ const toggleTabState = async (tabId: number): Promise<void> => {
 
 // ショートカット・右クリックメニューで ON にする途中で失敗したときに、始めたキャプチャを解放する。
 // turnOnTab は状態を保存する前にキャプチャを始めるので、保存に失敗すると、状態は OFF のまま圧縮だけが続く。
-// popup が開いていれば、閉じたときの port の切断で解放されるので、ここでは解放しない。
+// popup が開いているときは、popup のメーターがグラフを使っているので解放しない。ただし、この場合に
+// グラフが ON のまま残ると、popup を閉じても解放されない (port の切断で呼ぶ STOP_MONITOR は、
+// Offscreen の stopMonitoringTab が ON のグラフを残すため)。storage への書き込みの失敗が前提の、
+// 既知の制限として残している (popup の ON の失敗でも同じことが起きる)。
 // 状態が ON になっている (保存より後の処理で失敗した) ときも解放しない。
 // 元の失敗を呼び出し側に返すため、解放の失敗はログだけ出す。呼び出し側で withTabLock を取ること。
 const releaseCaptureAfterFailedTurnOn = async (tabId: number): Promise<void> => {
