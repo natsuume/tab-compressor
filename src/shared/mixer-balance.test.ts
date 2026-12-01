@@ -639,8 +639,13 @@ describe('自動補正の追従 (音量の計測と組み合わせた試算)', (
     expect(reached?.sec ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(2.5);
   });
 
-  it('音量が 10 dB 小さくなったまま続くと、補正は上限の速さを超えずに上がり、30 秒後には +10 dB に届く', () => {
-    const trace = simulateAutoBalance({ state: settledAt(-20), gainDb: 0 }, -20, () => -30, 30);
+  it('音量が 10 dB 小さくなったまま続くと、補正は上限の速さを超えずに上がり、保留の秒数 + 25 秒後には +10 dB に届く', () => {
+    const trace = simulateAutoBalance(
+      { state: settledAt(-20), gainDb: 0 },
+      -20,
+      () => -30,
+      MIXER_CONFIG.catchUpDropHoldSec + 25,
+    );
     let previousDb = 0;
     for (const point of trace) {
       expect(point.gainDb - previousDb).toBeLessThanOrEqual(

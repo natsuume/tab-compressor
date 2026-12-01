@@ -1,6 +1,6 @@
 {
   "name": "tab-volume-balancer",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "タブ単位で大きすぎる音を抑え、複数タブの音量を揃える Chrome 拡張",
   "private": true,
   "type": "module",

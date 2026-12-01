@@ -19,9 +19,11 @@ import { clampDb, meanSquareToDb } from './level-math';
 // 差は、バランス基準の音量 (compressor 出力側) と、compressor 手前の入力の音量の両方で測る。
 // compressor は音量の変化を縮めるため、バランス基準の音量だけでは、入力が 10 dB 変わっても差が
 // 開始の閾値に届かないことがある。
-// 音量が小さくなる方向の追従モードは、差が開いた状態が catchUpDropHoldSec 続いてから始める。
-// それまでは遅い平均を更新しない (保留)。数秒の静かな区間でゲインを持ち上げると、元の音量に戻った
-// 直後に大きすぎる音が出るため。保留の秒数が catchUpDropHoldSec に届いた時点で、直近の音量
+// 音量が小さくなる方向の追従モードは、差が開いた状態が catchUpDropHoldSec (20 秒) 続いてから始める。
+// それまでは遅い平均を更新しない (保留)。静かな区間でゲインを持ち上げると、元の音量に戻った
+// 直後に大きすぎる音が出るため。雑談配信では、話し声が途切れて BGM だけが鳴る区間が 10〜20 秒ほど
+// 続くことがあり、BGM は入力のゲートを超えるので無音としては扱えない。
+// 保留の秒数が catchUpDropHoldSec に届いた時点で、直近の音量
 // (速い平均より短い時定数の平均) が元の音量に戻っていれば追従モードに入らない。速い平均は戻るまでに
 // 遅れるので、静かな区間が catchUpDropHoldSec の直前で終わると、戻った後に保留の秒数が届くことがあるため。
 // 直近の音量をブロックの音量そのものにしないのは、ブロックごとの揺らぎが大きい話し声などで、戻った後の
@@ -31,6 +33,11 @@ import { clampDb, meanSquareToDb } from './level-math';
 // 追従の向きのブロックにだけ速く反応する整流になり、ばらつきの上側 (または下側) に偏るため。
 // 速い平均が追従の向きと逆になったら (大きくなる向きの追従中に静かな区間が来たときなど) 追従モードを終え、
 // 通常の判定 (小さくなる向きなら保留) に戻る。保留を経ずに遅い平均が下がることはない。
+// 小さくなる向きの追従モードを始めるときは、直前の遅い平均を levelsBeforeDrop に覚えておき、その後に
+// 大きくなる向きの追従モードを始めたら、遅い平均を覚えた値まで一度に戻す。保留より長い静かな区間の後に
+// 元の音量へ戻ったとき、遅い平均が速い平均を追って戻るまで (0.5〜1 秒) の間、静かな区間の間に上げた補正の
+// まま大きすぎる音が出るのを短くするため。覚えた値は levelsBeforeDropMemorySec (60 秒) を超えたら捨てる。
+// 音源そのものが静かになった後で別の大きい音源に変わったときに、古い音量を戻さないため。
 // 音が出ているとみなす時間 (soundingHoldSec) を超えて無音が続いたら、追従モードと保留をやめ、速い平均と
 // 直近の音量を遅い平均の値に戻す。一時停止の前の状態を、再開した後に持ち越さないため。大きい場面で
 // 一時停止したときに速い平均を残すと、元の音量で再開しても大きくなる向きの追従モードに入ってしまう。
@@ -75,7 +82,7 @@ export const MIXER_CONFIG: MixerConfig = {
   fastLoudnessTimeConstantSec: 0.5,
   catchUpEnterDb: 5,
   catchUpExitDb: 0.5,
-  catchUpDropHoldSec: 3,
+  catchUpDropHoldSec: 20,
   recentLoudnessTimeConstantSec: 0.15,
   gateDb: -50,
   soundingHoldSec: 3,
@@ -155,19 +162,25 @@ export type TabLoudnessMeasurement = {
 // 計測値 1 ブロック分でタブの音量の状態を更新し、新しい状態オブジェクトを返す (引数は変更しない)。
 // どの場合も elapsedSec に dtSec を足す。そのうえで上から順に判定する。
 // 1. 足した後の elapsedSec が config.warmupSec 未満なら、それ以外のフィールドは据え置く
-// 2. inputDb が config.gateDb 未満なら、silentSec に silenceDtSec (省略時は dtSec) を足す。足した後の silentSec が
+// 2. 以降はどの場合も、levelsBeforeDrop を ageLevelsBeforeDrop で dtSec 秒分古くする
+// 3. inputDb が config.gateDb 未満なら、silentSec に silenceDtSec (省略時は dtSec) を足す。足した後の silentSec が
 //    config.soundingHoldSec を超えたら catchUpDirection を null、dropPendingSec を 0 に戻し、
 //    fastLoudnessDb と recentLoudnessDb を loudnessDb、fastInputLoudnessDb と recentInputLoudnessDb を
 //    inputLoudnessDb の値にする。それ以外のフィールドは据え置く
-// 3. balanceLevelDb が null なら、それ以外のフィールドは据え置く
-// 4. それ以外は次の順に更新し、silentSec を 0 に戻す
+// 4. balanceLevelDb が null なら、それ以外のフィールドは据え置く
+// 5. それ以外は次の順に更新し、silentSec を 0 に戻す
 //    a. 2 つの速い平均を config.fastLoudnessTimeConstantSec で、2 つの直近の音量を
 //       config.recentLoudnessTimeConstantSec で更新する。fastLoudnessDb と recentLoudnessDb は
 //       balanceLevelDb、fastInputLoudnessDb と recentInputLoudnessDb は inputDb の平均
 //    b. decideCatchUp で catchUpDirection と dropPendingSec を決める (更新後の速い平均と直近の音量を渡す)
-//    c. dropPendingSec が 0 より大きければ (保留中)、2 つの遅い平均は据え置く。
+//    c. 小さくなる向きの追従モードを始めた (state.catchUpDirection が falling 以外で、b が falling) ときは、
+//       levelsBeforeDrop が null なら更新前の 2 つの遅い平均を覚える (経過秒 0)。覚えていれば上書きしない
+//    d. dropPendingSec が 0 より大きければ (保留中)、2 つの遅い平均は据え置く。
 //       そうでなければ、updateSlowAverage で loudnessDb (balanceLevelDb と fastLoudnessDb から) と
 //       inputLoudnessDb (inputDb と fastInputLoudnessDb から) を更新する
+//    e. 大きくなる向きの追従モードを始めた (state.catchUpDirection が rising 以外で、b が rising) ときに
+//       levelsBeforeDrop があれば、restoreLevelsBeforeDrop で 2 つの遅い平均を覚えた値まで戻し、
+//       levelsBeforeDrop を null にする
 export const stepTabLoudness = (
   state: TabLoudnessState,
   measurement: TabLoudnessMeasurement,
@@ -178,11 +191,13 @@ export const stepTabLoudness = (
   if (elapsedSec < config.warmupSec) {
     return { ...state, elapsedSec };
   }
+  const agedLevelsBeforeDrop = ageLevelsBeforeDrop(state.levelsBeforeDrop, dtSec, config);
   if (inputDb < config.gateDb) {
     const silentSec = state.silentSec + silenceDtSec;
     if (silentSec > config.soundingHoldSec) {
       return {
         ...state,
+        levelsBeforeDrop: agedLevelsBeforeDrop,
         silentSec,
         elapsedSec,
         catchUpDirection: null,
@@ -193,10 +208,10 @@ export const stepTabLoudness = (
         recentInputLoudnessDb: state.inputLoudnessDb,
       };
     }
-    return { ...state, silentSec, elapsedSec };
+    return { ...state, levelsBeforeDrop: agedLevelsBeforeDrop, silentSec, elapsedSec };
   }
   if (balanceLevelDb === null) {
-    return { ...state, elapsedSec };
+    return { ...state, levelsBeforeDrop: agedLevelsBeforeDrop, elapsedSec };
   }
   const fastTimeConstantSec = config.fastLoudnessTimeConstantSec;
   const fastLoudnessDb = updateExponentialAverage(
@@ -230,13 +245,16 @@ export const stepTabLoudness = (
     dtSec,
     config,
   );
+  const startsFalling = state.catchUpDirection !== 'falling' && catchUpDirection === 'falling';
   const next = {
     fastLoudnessDb,
     fastInputLoudnessDb,
     recentLoudnessDb,
     recentInputLoudnessDb,
     catchUpDirection,
-    levelsBeforeDrop: state.levelsBeforeDrop,
+    levelsBeforeDrop: startsFalling
+      ? rememberLevelsBeforeDrop(agedLevelsBeforeDrop, state)
+      : agedLevelsBeforeDrop,
     dropPendingSec,
     silentSec: 0,
     elapsedSec,
@@ -244,7 +262,7 @@ export const stepTabLoudness = (
   if (dropPendingSec > 0) {
     return { ...next, loudnessDb: state.loudnessDb, inputLoudnessDb: state.inputLoudnessDb };
   }
-  return {
+  const updated = {
     ...next,
     loudnessDb: updateSlowAverage(
       catchUpDirection,
@@ -263,9 +281,51 @@ export const stepTabLoudness = (
       config,
     ),
   };
+  const startsRising = state.catchUpDirection !== 'rising' && catchUpDirection === 'rising';
+  return startsRising ? restoreLevelsBeforeDrop(updated) : updated;
 };
 
-// stepTabLoudness の手順 4-c。遅い平均 slowDb を 1 ブロック分更新した値を返す。
+// stepTabLoudness の手順 2。覚えた値の経過秒に dtSec を足し、config.levelsBeforeDropMemorySec を超えたら
+// null を返す。覚えていなければ (null) null のまま。
+const ageLevelsBeforeDrop = (
+  levelsBeforeDrop: LevelsBeforeDrop | null,
+  dtSec: number,
+  config: MixerConfig,
+): LevelsBeforeDrop | null => {
+  if (levelsBeforeDrop === null) return null;
+  const ageSec = levelsBeforeDrop.ageSec + dtSec;
+  return ageSec > config.levelsBeforeDropMemorySec ? null : { ...levelsBeforeDrop, ageSec };
+};
+
+// stepTabLoudness の手順 5-c。すでに覚えていればその値を残し (静かな区間がさらに静かになって 2 回目の
+// 追従を始めても、最初の音量に戻せるようにする)、覚えていなければ更新前の 2 つの遅い平均を覚える。
+// 遅い平均のどちらかが未計測 (null) なら覚えない。
+const rememberLevelsBeforeDrop = (
+  levelsBeforeDrop: LevelsBeforeDrop | null,
+  state: TabLoudnessState,
+): LevelsBeforeDrop | null => {
+  if (levelsBeforeDrop !== null) return levelsBeforeDrop;
+  if (state.loudnessDb === null || state.inputLoudnessDb === null) return null;
+  return { loudnessDb: state.loudnessDb, inputLoudnessDb: state.inputLoudnessDb, ageSec: 0 };
+};
+
+// stepTabLoudness の手順 5-e。覚えた値があれば、2 つの遅い平均をそれぞれ覚えた値と今の値の大きい方にし、
+// 覚えた値を捨てる (今の値の方が大きければ下げない)。覚えていなければ state をそのまま返す。
+const restoreLevelsBeforeDrop = (state: TabLoudnessState): TabLoudnessState => {
+  const { levelsBeforeDrop } = state;
+  if (levelsBeforeDrop === null) return state;
+  return {
+    ...state,
+    loudnessDb: Math.max(state.loudnessDb ?? Number.NEGATIVE_INFINITY, levelsBeforeDrop.loudnessDb),
+    inputLoudnessDb: Math.max(
+      state.inputLoudnessDb ?? Number.NEGATIVE_INFINITY,
+      levelsBeforeDrop.inputLoudnessDb,
+    ),
+    levelsBeforeDrop: null,
+  };
+};
+
+// stepTabLoudness の手順 5-d。遅い平均 slowDb を 1 ブロック分更新した値を返す。
 // - slowDb が未計測 (null) なら sampleDb をそのまま返す
 // - 追従モード中で、更新後の速い平均 fastDb が追従の向きにある (rising なら slowDb より大きい、
 //   falling なら小さい) ときは、fastDb に向けて config.fastLoudnessTimeConstantSec で更新する
@@ -303,7 +363,7 @@ const pickLargerDifference = (inputDifferenceDb: number, balanceDifferenceDb: nu
     ? inputDifferenceDb
     : balanceDifferenceDb;
 
-// stepTabLoudness の手順 4-b。更新後の速い平均と更新前の遅い平均の差で、追従モードにするかを決める。
+// stepTabLoudness の手順 5-b。更新後の速い平均と更新前の遅い平均の差で、追従モードにするかを決める。
 // 差は、バランス基準の音量の差 (fastLoudnessDb - loudnessDb) と入力の音量の差
 // (fastInputLoudnessDb - inputLoudnessDb) のうち、絶対値の大きい方を使う。上から順に判定する。
 // 1. 遅い平均のどちらかが未計測 (null) なら、追従モードにせず保留もしない
