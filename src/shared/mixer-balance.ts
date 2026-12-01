@@ -61,6 +61,9 @@ export type MixerConfig = {
   maxAutoGainDb: number;
   // 自動補正を上げる向きの速さの上限 (dB/秒)。下げる向きには上限を設けない
   autoGainRiseDbPerSec: number;
+  // 小さくなる向きの追従モードを始める直前の遅い平均 (levelsBeforeDrop) を覚えておく秒数。
+  // 覚えてからこの秒数を超えたら捨てる
+  levelsBeforeDropMemorySec: number;
   // 状態を初期化してからこの秒数までのブロックは平均に使わない。コンプレッサーを ON にした直後は
   // compressor 出力側の AnalyserNode の窓 (2048 サンプル) がまだ新しい音で埋まっておらず、
   // 実際より低い値を平均の初期値にしてしまうため
@@ -79,11 +82,20 @@ export const MIXER_CONFIG: MixerConfig = {
   minAutoGainDb: -12,
   maxAutoGainDb: 12,
   autoGainRiseDbPerSec: 0.5,
+  levelsBeforeDropMemorySec: 60,
   warmupSec: 0.2,
 };
 
 // 追従モードの向き。rising は音量が大きくなる向き、falling は小さくなる向き。
 export type CatchUpDirection = 'rising' | 'falling';
+
+// 小さくなる向きの追従モードを始める直前の 2 つの遅い平均と、覚えてからの経過秒。
+// 大きくなる向きの追従モードを始めたときに、遅い平均をこの値まで戻すために使う。
+export type LevelsBeforeDrop = {
+  loudnessDb: number;
+  inputLoudnessDb: number;
+  ageSec: number;
+};
 
 // タブ 1 つ分の音量の計測状態。
 export type TabLoudnessState = {
@@ -101,6 +113,8 @@ export type TabLoudnessState = {
   recentInputLoudnessDb: number | null;
   // 追従モードの向き。追従モードでなければ null
   catchUpDirection: CatchUpDirection | null;
+  // 小さくなる向きの追従モードを始める直前の遅い平均。覚えていなければ null
+  levelsBeforeDrop: LevelsBeforeDrop | null;
   // 音量が小さくなる方向の差が開始の閾値を超えた状態が続いている秒数。0 より大きい間は保留中で、
   // 遅い平均を更新しない
   dropPendingSec: number;
@@ -119,6 +133,7 @@ export const INITIAL_TAB_LOUDNESS_STATE: TabLoudnessState = {
   recentLoudnessDb: null,
   recentInputLoudnessDb: null,
   catchUpDirection: null,
+  levelsBeforeDrop: null,
   dropPendingSec: 0,
   silentSec: Number.POSITIVE_INFINITY,
   elapsedSec: 0,
@@ -221,6 +236,7 @@ export const stepTabLoudness = (
     recentLoudnessDb,
     recentInputLoudnessDb,
     catchUpDirection,
+    levelsBeforeDrop: state.levelsBeforeDrop,
     dropPendingSec,
     silentSec: 0,
     elapsedSec,
