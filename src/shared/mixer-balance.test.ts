@@ -501,6 +501,18 @@ describe('stepTabLoudness', () => {
       expect(partial.levelsBeforeDrop).not.toBeNull();
     });
 
+    it('入力の音量が覚えた値より大きくても、バランス基準の音量が覚えた値より 5 dB を超えて小さければ、戻さない', () => {
+      // 入力は覚えた値 (-20 dB) より 10 dB 大きいが、バランス基準の音量は覚えた値より 7 dB 小さい (-27 dB)。
+      // 2 つの差のうち絶対値の大きい方 (入力の +10 dB) だけで判定すると戻してしまい、バランス基準の遅い平均が
+      // 実際より 7 dB 大きくなる
+      let state = droppedState();
+      for (let tick = 0; tick < Math.round(2 / TICK_SEC); tick += 1) {
+        state = stepTabLoudness(state, { inputDb: -10, balanceLevelDb: -27, dtSec: TICK_SEC });
+      }
+      expect(state.loudnessDb ?? Number.NaN).toBeLessThan(-25);
+      expect(state.levelsBeforeDrop).not.toBeNull();
+    });
+
     it('覚えた値より今の遅い平均が大きければ、遅い平均を下げない', () => {
       const state = settledState(-25, {
         inputLoudnessDb: -25,

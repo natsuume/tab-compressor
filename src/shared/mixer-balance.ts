@@ -318,24 +318,24 @@ const rememberLevelsBeforeDrop = (
   return { loudnessDb: state.loudnessDb, inputLoudnessDb: state.inputLoudnessDb, ageSec: 0 };
 };
 
-// stepTabLoudness の手順 5-e の判定。覚えた値があり、更新後の速い平均と覚えた値の差 (fastInputLoudnessDb -
-// 覚えた inputLoudnessDb と fastLoudnessDb - 覚えた loudnessDb のうち絶対値の大きい方) が
-// -config.catchUpEnterDb 以上なら true。
+// stepTabLoudness の手順 5-e の判定。覚えた値があり、更新後の速い平均と覚えた値の差が、入力
+// (fastInputLoudnessDb - 覚えた inputLoudnessDb) とバランス基準 (fastLoudnessDb - 覚えた loudnessDb) の
+// どちらでも -config.catchUpEnterDb 以上なら true。
 // 音量が覚えた値の近くまで戻っていないのに戻すと、遅い平均が実際の音量より catchUpEnterDb を超えて大きくなり、
-// 小さくなる向きの保留 (catchUpDropHoldSec) の間そのまま小さく鳴るため、差を確かめる。直近の音量
-// (時定数 0.15 秒) ではなく速い平均 (時定数 0.5 秒) で確かめるのは、静かな区間の途中の短い大きな音や、
-// 揺らぎのピークだけで戻さないため。
+// 小さくなる向きの保留 (catchUpDropHoldSec) の間そのまま小さく鳴るため、差を確かめる。戻す処理は 2 つの
+// 遅い平均の両方に掛けるので、どちらの差も確かめる。直近の音量 (時定数 0.15 秒) ではなく速い平均
+// (時定数 0.5 秒) で確かめるのは、静かな区間の途中の短い大きな音や、揺らぎのピークだけで戻さないため。
 const isBackToLevelsBeforeDrop = (
   levelsBeforeDrop: LevelsBeforeDrop | null,
   fast: { fastLoudnessDb: number; fastInputLoudnessDb: number },
   config: MixerConfig,
 ): boolean => {
   if (levelsBeforeDrop === null) return false;
-  const differenceDb = pickLargerDifference(
-    fast.fastInputLoudnessDb - levelsBeforeDrop.inputLoudnessDb,
-    fast.fastLoudnessDb - levelsBeforeDrop.loudnessDb,
+  const minDifferenceDb = -config.catchUpEnterDb;
+  return (
+    fast.fastInputLoudnessDb - levelsBeforeDrop.inputLoudnessDb >= minDifferenceDb
+    && fast.fastLoudnessDb - levelsBeforeDrop.loudnessDb >= minDifferenceDb
   );
-  return differenceDb >= -config.catchUpEnterDb;
 };
 
 // stepTabLoudness の手順 5-e。覚えた値があれば、2 つの遅い平均をそれぞれ覚えた値と今の値の大きい方にする
