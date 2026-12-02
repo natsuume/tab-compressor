@@ -266,6 +266,20 @@ describe('stepTabLoudness', () => {
     );
   });
 
+  it('tick が 1 秒おきに間引かれても、保留の秒数は実際の経過秒 (silenceDtSec) で数え、約 20 秒で追従モードに入る', () => {
+    // 平均の更新に使う dtSec は 0.5 秒で打ち切られ、silenceDtSec には実際の経過秒 (1 秒) が渡る
+    let state = settledState(-20);
+    let fallingAtSec = Number.POSITIVE_INFINITY;
+    for (let tick = 1; tick <= 40; tick += 1) {
+      state = stepTabLoudness(state, { inputDb: -40, balanceLevelDb: -40, dtSec: 0.5, silenceDtSec: 1 });
+      if (state.catchUpDirection === 'falling') {
+        fallingAtSec = tick;
+        break;
+      }
+    }
+    expect(fallingAtSec).toBeLessThanOrEqual(HOLD_SEC + 1);
+  });
+
   it('BGM だけが鳴る 18 秒の静かな区間 (15 dB 小さい) では、遅い平均を下げない', () => {
     const quiet = feedLevel(settledState(-20), -35, 18);
     expect(quiet.catchUpDirection).toBeNull();
