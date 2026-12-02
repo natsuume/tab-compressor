@@ -37,7 +37,6 @@ const settledState = (
   recentLoudnessDb: loudnessDb,
   recentInputLoudnessDb: INPUT_DB,
   catchUpDirection: null,
-  levelsBeforeDrop: null,
   dropPendingSec: 0,
   silentSec: 0,
   elapsedSec: 10,
@@ -422,156 +421,6 @@ describe('stepTabLoudness', () => {
     expect(state.loudnessDb).toBeCloseTo(-22.68, 1);
   });
 
-  describe('小さくなる向きの追従の前の音量 (levelsBeforeDrop)', () => {
-    // -20 dB で落ち着いた状態から 20 dB 静かになり、保留の後に小さくなる向きの追従モードで遅い平均が
-    // 静かな音量まで下がった状態 (静かになってから保留の秒数 + 5 秒後)
-    const droppedState = (): TabLoudnessState => feedLevel(settledState(-20), -40, HOLD_SEC + 5);
-
-    // 元の音量 (-20 dB) に戻し、大きくなる向きの追従モードに入った tick の状態を返す
-    const resumeUntilRising = (state: TabLoudnessState): TabLoudnessState => {
-      let next = state;
-      for (let tick = 0; tick < 60; tick += 1) {
-        next = stepTabLoudness(next, { inputDb: -20, balanceLevelDb: -20, dtSec: TICK_SEC });
-        if (next.catchUpDirection === 'rising') return next;
-      }
-      throw new Error('大きくなる向きの追従モードに入らなかった');
-    };
-
-    it('小さくなる向きの追従モードを始めたときに、直前の 2 つの遅い平均を覚える', () => {
-      const dropped = droppedState();
-      expect(dropped.loudnessDb ?? Number.NaN).toBeLessThan(-38);
-      expect(dropped.levelsBeforeDrop?.loudnessDb ?? Number.NaN).toBeGreaterThan(-21);
-      expect(dropped.levelsBeforeDrop?.inputLoudnessDb ?? Number.NaN).toBeGreaterThan(-21);
-      expect(dropped.levelsBeforeDrop?.ageSec ?? Number.NaN).toBeGreaterThan(4);
-      expect(dropped.levelsBeforeDrop?.ageSec ?? Number.NaN).toBeLessThan(5);
-    });
-
-    // 元の音量 (-20 dB) に戻し、遅い平均が覚えた値まで戻った tick の経過秒と状態を返す。maxSec までに
-    // 戻らなければ restoredAtSec は Infinity
-    const resumeUntilRestored = (
-      state: TabLoudnessState,
-      maxSec: number,
-    ): { restoredAtSec: number; restored: TabLoudnessState } => {
-      const target = state.levelsBeforeDrop?.loudnessDb ?? Number.NaN;
-      let next = state;
-      for (let tick = 1; tick * TICK_SEC <= maxSec; tick += 1) {
-        next = stepTabLoudness(next, { inputDb: -20, balanceLevelDb: -20, dtSec: TICK_SEC });
-        if ((next.loudnessDb ?? Number.NaN) >= target) return { restoredAtSec: tick * TICK_SEC, restored: next };
-      }
-      return { restoredAtSec: Number.POSITIVE_INFINITY, restored: next };
-    };
-
-    it('大きくなる向きの追従モード中に速い平均が覚えた値の 5 dB 以内まで戻ったら、2 つの遅い平均を覚えた値まで戻す', () => {
-      const dropped = droppedState();
-      const before = dropped.levelsBeforeDrop;
-      const { restoredAtSec, restored } = resumeUntilRestored(dropped, 2);
-      // 20 dB 大きくなったとき、速い平均 (時定数 0.5 秒) が 5 dB 以内に入るのは約 0.7 秒後
-      expect(restoredAtSec).toBeGreaterThan(0.5);
-      expect(restoredAtSec).toBeLessThanOrEqual(0.8);
-      expect(restored.catchUpDirection).toBe('rising');
-      expect(restored.loudnessDb).toBe(before?.loudnessDb);
-      expect(restored.inputLoudnessDb).toBe(before?.inputLoudnessDb);
-      // 覚えた値は捨てずに残し、経過秒も数え続ける
-      expect(restored.levelsBeforeDrop?.loudnessDb).toBe(before?.loudnessDb);
-      expect(restored.levelsBeforeDrop?.ageSec ?? Number.NaN).toBeGreaterThan(before?.ageSec ?? Number.NaN);
-    });
-
-    it('0.2 秒だけの大きな音では、遅い平均を覚えた値まで戻さない', () => {
-      const dropped = droppedState();
-      const afterBurst = feedLevel(feedLevel(dropped, -20, 0.2), -40, 2);
-      expect(afterBurst.loudnessDb ?? Number.NaN).toBeLessThan(-35);
-    });
-
-    it('戻した後も覚えた値を残し、覚えてから 60 秒以内なら、次の長い静かな区間の後にも戻す', () => {
-      const { restored } = resumeUntilRestored(droppedState(), 2);
-      const before = restored.levelsBeforeDrop;
-      // 2 回目の長い静かな区間 (保留の後に遅い平均が静かな音量まで下がる)。覚えた値は上書きしない
-      const droppedAgain = feedLevel(feedLevel(restored, -20, 2), -40, HOLD_SEC + 5);
-      expect(droppedAgain.loudnessDb ?? Number.NaN).toBeLessThan(-38);
-      expect(droppedAgain.levelsBeforeDrop?.loudnessDb).toBe(before?.loudnessDb);
-      const { restoredAtSec } = resumeUntilRestored(droppedAgain, 2);
-      expect(restoredAtSec).toBeLessThanOrEqual(0.8);
-    });
-
-    it('覚えた値より 10 dB 小さい音量までしか大きくならなければ、遅い平均を覚えた値まで戻さず、覚えた値も残す', () => {
-      const partial = feedLevel(droppedState(), -30, 3);
-      expect(partial.loudnessDb ?? Number.NaN).toBeLessThan(-29);
-      expect(partial.loudnessDb ?? Number.NaN).toBeGreaterThan(-31);
-      expect(partial.dropPendingSec).toBe(0);
-      expect(partial.levelsBeforeDrop).not.toBeNull();
-    });
-
-    it('入力の音量が覚えた値より大きくても、バランス基準の音量が覚えた値より 5 dB を超えて小さければ、戻さない', () => {
-      // 入力は覚えた値 (-20 dB) より 10 dB 大きいが、バランス基準の音量は覚えた値より 7 dB 小さい (-27 dB)。
-      // 2 つの差のうち絶対値の大きい方 (入力の +10 dB) だけで判定すると戻してしまい、バランス基準の遅い平均が
-      // 実際より 7 dB 大きくなる
-      let state = droppedState();
-      for (let tick = 0; tick < Math.round(2 / TICK_SEC); tick += 1) {
-        state = stepTabLoudness(state, { inputDb: -10, balanceLevelDb: -27, dtSec: TICK_SEC });
-      }
-      expect(state.loudnessDb ?? Number.NaN).toBeLessThan(-25);
-      expect(state.levelsBeforeDrop).not.toBeNull();
-    });
-
-    it('覚えた値より今の遅い平均が大きければ、遅い平均を下げない', () => {
-      const state = settledState(-25, {
-        inputLoudnessDb: -25,
-        fastInputLoudnessDb: -25,
-        recentInputLoudnessDb: -25,
-        levelsBeforeDrop: { loudnessDb: -30, inputLoudnessDb: -30, ageSec: 1 },
-      });
-      const next = stepTabLoudness(state, { inputDb: -10, balanceLevelDb: -10, dtSec: 0.5 });
-      expect(next.catchUpDirection).toBe('rising');
-      expect(next.loudnessDb ?? Number.NaN).toBeGreaterThan(-25);
-      expect(next.inputLoudnessDb ?? Number.NaN).toBeGreaterThan(-25);
-    });
-
-    it('覚えてから levelsBeforeDropMemorySec (60 秒) を超えたら捨て、大きくなる向きの追従モードで戻さない', () => {
-      expect(MIXER_CONFIG.levelsBeforeDropMemorySec).toBe(60);
-      const expired = feedLevel(droppedState(), -40, MIXER_CONFIG.levelsBeforeDropMemorySec);
-      expect(expired.levelsBeforeDrop).toBeNull();
-      const rising = resumeUntilRising(expired);
-      expect(rising.loudnessDb ?? Number.NaN).toBeLessThan(-30);
-    });
-
-    it('無音が続いても経過秒を数え、覚えてから 60 秒を超えたら捨てる', () => {
-      const dropped = droppedState();
-      let state = dropped;
-      for (let tick = 0; tick < Math.round(MIXER_CONFIG.levelsBeforeDropMemorySec / TICK_SEC); tick += 1) {
-        state = stepTabLoudness(state, { inputDb: -90, balanceLevelDb: null, dtSec: TICK_SEC });
-      }
-      expect(state.levelsBeforeDrop).toBeNull();
-    });
-
-    it('音が出ている間も、silenceDtSec で経過秒を数える (タイマーが間引かれても実際の時間で捨てる)', () => {
-      // 静かな音量のまま tick が 1.5 秒おきに間引かれ、平均の更新に使う dtSec は 0.5 秒で打ち切られている
-      let state = droppedState();
-      for (let tick = 0; tick < 40; tick += 1) {
-        state = stepTabLoudness(state, { inputDb: -40, balanceLevelDb: -40, dtSec: 0.5, silenceDtSec: 1.5 });
-      }
-      expect(state.levelsBeforeDrop).toBeNull();
-    });
-
-    it('無音の間は、無音の経過秒と同じ silenceDtSec で経過秒を数える (タイマーが間引かれても実際の時間で捨てる)', () => {
-      // tick が 1.5 秒おきに間引かれ、平均の更新に使う dtSec は 0.5 秒で打ち切られている
-      let state = droppedState();
-      for (let tick = 0; tick < 40; tick += 1) {
-        state = stepTabLoudness(state, { inputDb: -90, balanceLevelDb: null, dtSec: 0.5, silenceDtSec: 1.5 });
-      }
-      expect(state.levelsBeforeDrop).toBeNull();
-    });
-
-    it('覚えている間に小さくなる向きの追従モードにもう一度入っても、最初に覚えた値を残す', () => {
-      const dropped = droppedState();
-      const before = dropped.levelsBeforeDrop;
-      // さらに 10 dB 静かになり、もう一度保留の後に小さくなる向きの追従モードに入る
-      const droppedAgain = feedLevel(dropped, -50, HOLD_SEC + 5);
-      expect(droppedAgain.loudnessDb ?? Number.NaN).toBeLessThan(-48);
-      expect(droppedAgain.levelsBeforeDrop?.loudnessDb).toBe(before?.loudnessDb);
-      expect(droppedAgain.levelsBeforeDrop?.inputLoudnessDb).toBe(before?.inputLoudnessDb);
-    });
-  });
-
   it('引数の state と measurement を変更せず、ゲートの有無に関わらず新しい state を返す', () => {
     const state = settledState(-24, { silentSec: 1 });
     const sounding: TabLoudnessMeasurement = { inputDb: -20, balanceLevelDb: -14, dtSec: 0.1 };
@@ -853,7 +702,7 @@ describe('静かな区間の後の自動補正 (stepTabLoudness と stepAutoBala
     expect(maxGainAfterResume(-45, 18)).toBeLessThan(7);
   });
 
-  it('保留の秒数を超える 30 秒の静かな区間の後は、元の音量に戻った 0.8 秒後には補正が元の値の 1 dB 以内に戻る', () => {
+  it('保留の秒数を超える 30 秒の静かな区間の後は、元の音量に戻った 3 秒後には補正が元の値の 1 dB 以内に戻る', () => {
     let state = settledAt(-30);
     let gainDb = 6;
     const step = (levelDb: number): void => {
@@ -869,8 +718,10 @@ describe('静かな区間の後の自動補正 (stepTabLoudness と stepAutoBala
     for (let tick = 0; tick < Math.round(30 / TICK_SEC); tick += 1) step(-45);
     // 静かな区間の間は補正が上がっている (保留の後に遅い平均が下がるため)
     expect(gainDb).toBeGreaterThan(8);
-    for (let tick = 0; tick < Math.round(0.8 / TICK_SEC); tick += 1) step(-30);
-    // 覚えた値まで戻さなければ、遅い平均が戻りきっていないため補正は上限 (+12 dB) に近いまま
+    // 大きくなる向きの追従モードで遅い平均が戻るまでは、補正は静かな区間の間に上げた値に近いまま
+    for (let tick = 0; tick < Math.round(0.5 / TICK_SEC); tick += 1) step(-30);
+    expect(gainDb).toBeGreaterThan(8);
+    for (let tick = 0; tick < Math.round(2.5 / TICK_SEC); tick += 1) step(-30);
     expect(gainDb).toBeLessThan(7);
   });
 });
