@@ -19,9 +19,11 @@ import { clampDb, meanSquareToDb } from './level-math';
 // 差は、バランス基準の音量 (compressor 出力側) と、compressor 手前の入力の音量の両方で測る。
 // compressor は音量の変化を縮めるため、バランス基準の音量だけでは、入力が 10 dB 変わっても差が
 // 開始の閾値に届かないことがある。
-// 音量が小さくなる方向の追従モードは、差が開いた状態が catchUpDropHoldSec 続いてから始める。
-// それまでは遅い平均を更新しない (保留)。数秒の静かな区間でゲインを持ち上げると、元の音量に戻った
-// 直後に大きすぎる音が出るため。保留の秒数が catchUpDropHoldSec に届いた時点で、直近の音量
+// 音量が小さくなる方向の追従モードは、差が開いた状態が catchUpDropHoldSec (20 秒) 続いてから始める。
+// それまでは遅い平均を更新しない (保留)。静かな区間でゲインを持ち上げると、元の音量に戻った
+// 直後に大きすぎる音が出るため。雑談配信では、話し声が途切れて BGM だけが鳴る区間が 10〜20 秒ほど
+// 続くことがあり、BGM は入力のゲートを超えるので無音としては扱えない。
+// 保留の秒数が catchUpDropHoldSec に届いた時点で、直近の音量
 // (速い平均より短い時定数の平均) が元の音量に戻っていれば追従モードに入らない。速い平均は戻るまでに
 // 遅れるので、静かな区間が catchUpDropHoldSec の直前で終わると、戻った後に保留の秒数が届くことがあるため。
 // 直近の音量をブロックの音量そのものにしないのは、ブロックごとの揺らぎが大きい話し声などで、戻った後の
@@ -72,7 +74,7 @@ export const MIXER_CONFIG: MixerConfig = {
   fastLoudnessTimeConstantSec: 0.5,
   catchUpEnterDb: 5,
   catchUpExitDb: 0.5,
-  catchUpDropHoldSec: 3,
+  catchUpDropHoldSec: 20,
   recentLoudnessTimeConstantSec: 0.15,
   gateDb: -50,
   soundingHoldSec: 3,
@@ -131,9 +133,9 @@ export type TabLoudnessMeasurement = {
   balanceLevelDb: number | null;
   // 前回の計測からの経過秒。平均の更新に使う (呼び出し側が上限を設けている)
   dtSec: number;
-  // 無音の経過秒 (silentSec) に足す秒数。省略時は dtSec。呼び出し側は dtSec より大きい上限で抑えた
-  // 実際の経過秒を渡す。タイマーが間引かれて tick の間隔が空いたときも、無音が続いた時間を実際の時間に
-  // 近い値で数えるため
+  // 無音の経過秒 (silentSec) と、小さくなる向きの保留の秒数 (dropPendingSec) に足す秒数。省略時は dtSec。
+  // 呼び出し側は dtSec より大きい上限で抑えた実際の経過秒を渡す。タイマーが間引かれて tick の間隔が
+  // 空いたときも、無音や保留が続いた時間を実際の時間に近い値で数えるため
   silenceDtSec?: number;
 };
 
@@ -149,7 +151,8 @@ export type TabLoudnessMeasurement = {
 //    a. 2 つの速い平均を config.fastLoudnessTimeConstantSec で、2 つの直近の音量を
 //       config.recentLoudnessTimeConstantSec で更新する。fastLoudnessDb と recentLoudnessDb は
 //       balanceLevelDb、fastInputLoudnessDb と recentInputLoudnessDb は inputDb の平均
-//    b. decideCatchUp で catchUpDirection と dropPendingSec を決める (更新後の速い平均と直近の音量を渡す)
+//    b. decideCatchUp で catchUpDirection と dropPendingSec を決める (更新後の速い平均と直近の音量、
+//       保留の秒数に足す silenceDtSec を渡す)
 //    c. dropPendingSec が 0 より大きければ (保留中)、2 つの遅い平均は据え置く。
 //       そうでなければ、updateSlowAverage で loudnessDb (balanceLevelDb と fastLoudnessDb から) と
 //       inputLoudnessDb (inputDb と fastInputLoudnessDb から) を更新する
@@ -212,7 +215,7 @@ export const stepTabLoudness = (
   const { catchUpDirection, dropPendingSec } = decideCatchUp(
     state,
     { fastLoudnessDb, fastInputLoudnessDb, recentLoudnessDb, recentInputLoudnessDb },
-    dtSec,
+    silenceDtSec,
     config,
   );
   const next = {
@@ -296,17 +299,18 @@ const pickLargerDifference = (inputDifferenceDb: number, balanceDifferenceDb: nu
 //    3 以降の判定に進む
 // 3. 差の絶対値が config.catchUpEnterDb 以下なら、追従モードにせず保留もやめる
 // 4. 差が正 (音量が大きくなる向き) なら、すぐに rising の追従モードにする
-// 5. 差が負 (小さくなる向き) なら dropPendingSec に dtSec を足す。config.catchUpDropHoldSec に
+// 5. 差が負 (小さくなる向き) なら dropPendingSec に pendingDtSec を足す。config.catchUpDropHoldSec に
 //    届かなければ保留を続ける。届いたときは、直近の音量と遅い平均の差 (recentInputLoudnessDb -
 //    inputLoudnessDb と recentLoudnessDb - loudnessDb のうち絶対値の大きい方) が -config.catchUpEnterDb
 //    未満なら falling の追従モードにし (dropPendingSec は 0 に戻す)、そうでなければ (直近の音量が
 //    戻っていれば) 保留を続ける
 // 開始 (catchUpEnterDb) と終了 (catchUpExitDb) で閾値を分け、差が開始の閾値を下回った時点で
 // 追従モードを抜けて、残りの差を遅い時定数で詰めることにならないようにする。
+// pendingDtSec は保留の秒数に足す実際の経過秒 (stepTabLoudness の silenceDtSec)。
 const decideCatchUp = (
   state: TabLoudnessState,
   levels: CatchUpLevels,
-  dtSec: number,
+  pendingDtSec: number,
   config: MixerConfig,
 ): CatchUpDecision => {
   if (state.loudnessDb === null || state.inputLoudnessDb === null) {
@@ -329,7 +333,7 @@ const decideCatchUp = (
   if (differenceDb > 0) {
     return { catchUpDirection: 'rising', dropPendingSec: 0 };
   }
-  const dropPendingSec = state.dropPendingSec + dtSec;
+  const dropPendingSec = state.dropPendingSec + pendingDtSec;
   if (dropPendingSec < config.catchUpDropHoldSec) {
     return { catchUpDirection: null, dropPendingSec };
   }

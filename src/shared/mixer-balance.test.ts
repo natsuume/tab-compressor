@@ -43,6 +43,22 @@ const settledState = (
   ...overrides,
 });
 
+// 小さくなる向きの追従モードを始めるまでの保留の秒数。
+const HOLD_SEC = MIXER_CONFIG.catchUpDropHoldSec;
+
+// 音量 levelDb (入力とバランス基準の音量が同じ) のブロックを tick 間隔で seconds 秒与えた後の状態を返す。
+const feedLevel = (
+  initial: TabLoudnessState,
+  levelDb: number,
+  seconds: number,
+): TabLoudnessState => {
+  let state = initial;
+  for (let tick = 0; tick < Math.round(seconds / TICK_SEC); tick += 1) {
+    state = stepTabLoudness(state, { inputDb: levelDb, balanceLevelDb: levelDb, dtSec: TICK_SEC });
+  }
+  return state;
+};
+
 // 音量 balanceLevelDb (入力は INPUT_DB のまま) のブロックを tick 間隔で与え続け、遅い平均が
 // balanceLevelDb の toleranceDb 以内に入るまでの秒数を返す。maxSec までに入らなければ Infinity。
 const secondsUntilSettled = (
@@ -242,9 +258,38 @@ describe('stepTabLoudness', () => {
     expect(secondsUntilSettled(settledState(-30), -20, 1, 2)).toBeLessThanOrEqual(2);
   });
 
-  it('音量が 10 dB 小さくなったときは、保留 (3 秒) の後に追従モードに入り、5 秒以内に遅い平均が 1 dB 以内まで追いつく', () => {
-    expect(secondsUntilSettled(settledState(-20), -30, 1, 3)).toBe(Number.POSITIVE_INFINITY);
-    expect(secondsUntilSettled(settledState(-20), -30, 1, 5)).toBeLessThanOrEqual(5);
+  it('音量が 10 dB 小さくなったときは、保留 (20 秒) の後に追従モードに入り、その 2 秒以内に遅い平均が 1 dB 以内まで追いつく', () => {
+    expect(HOLD_SEC).toBe(20);
+    expect(secondsUntilSettled(settledState(-20), -30, 1, HOLD_SEC)).toBe(Number.POSITIVE_INFINITY);
+    expect(secondsUntilSettled(settledState(-20), -30, 1, HOLD_SEC + 2)).toBeLessThanOrEqual(
+      HOLD_SEC + 2,
+    );
+  });
+
+  it('tick が 1 秒おきに間引かれても、保留の秒数は実際の経過秒 (silenceDtSec) で数え、約 20 秒で追従モードに入る', () => {
+    // 平均の更新に使う dtSec は 0.5 秒で打ち切られ、silenceDtSec には実際の経過秒 (1 秒) が渡る
+    let state = settledState(-20);
+    let fallingAtSec = Number.POSITIVE_INFINITY;
+    for (let tick = 1; tick <= 40; tick += 1) {
+      state = stepTabLoudness(state, { inputDb: -40, balanceLevelDb: -40, dtSec: 0.5, silenceDtSec: 1 });
+      if (state.catchUpDirection === 'falling') {
+        fallingAtSec = tick;
+        break;
+      }
+    }
+    // 保留の秒数より早くは入らず (実際の時間で数えすぎない)、遅くとも 1 tick 後には入る
+    expect(fallingAtSec).toBeGreaterThanOrEqual(HOLD_SEC);
+    expect(fallingAtSec).toBeLessThanOrEqual(HOLD_SEC + 1);
+  });
+
+  it('BGM だけが鳴る 18 秒の静かな区間 (15 dB 小さい) では、遅い平均を下げない', () => {
+    const quiet = feedLevel(settledState(-20), -35, 18);
+    expect(quiet.catchUpDirection).toBeNull();
+    expect(quiet.dropPendingSec).toBeGreaterThan(0);
+    expect(quiet.loudnessDb ?? Number.NaN).toBeGreaterThan(-21);
+    const resumed = feedLevel(quiet, -20, 2);
+    expect(resumed.dropPendingSec).toBe(0);
+    expect(resumed.loudnessDb ?? Number.NaN).toBeGreaterThan(-21);
   });
 
   it('音量が小さくなる方向の差が開いている間は保留し、遅い平均を更新しない', () => {
@@ -280,15 +325,16 @@ describe('stepTabLoudness', () => {
     expect(state.catchUpDirection).toBeNull();
   });
 
-  it('保留の秒数が 3 秒に届く直前に元の音量へ戻ったら、速い平均が戻りきる前に 3 秒に届いても追従モードに入らない', () => {
+  it('保留の秒数が保留の秒数の上限に届く直前に元の音量へ戻ったら、速い平均が戻りきる前に届いても追従モードに入らない', () => {
     let state = settledState(-20);
-    // 2.9 秒間 20 dB 静かになる (保留は差が開いた約 0.35 秒後から数えるので、戻った時点では 3 秒に届かない)
-    for (let tick = 0; tick < 87; tick += 1) {
+    // 上限より 0.1 秒短い間 20 dB 静かになる (保留は差が開いた約 0.35 秒後から数えるので、戻った時点では
+    // 上限に届かない)
+    for (let tick = 0; tick < Math.round((HOLD_SEC - 0.1) / TICK_SEC); tick += 1) {
       state = stepTabLoudness(state, { inputDb: -40, balanceLevelDb: -40, dtSec: TICK_SEC });
     }
     expect(state.dropPendingSec).toBeGreaterThan(0);
     expect(state.dropPendingSec).toBeLessThan(MIXER_CONFIG.catchUpDropHoldSec);
-    // 元の音量に戻る。速い平均が戻りきるまでの間に保留の秒数は 3 秒に届くが、ブロックの音量は戻っている
+    // 元の音量に戻る。速い平均が戻りきるまでの間に保留の秒数は上限に届くが、ブロックの音量は戻っている
     for (let tick = 0; tick < 60; tick += 1) {
       state = stepTabLoudness(state, { inputDb: -20, balanceLevelDb: -20, dtSec: TICK_SEC });
       expect(state.catchUpDirection).not.toBe('falling');
@@ -298,8 +344,8 @@ describe('stepTabLoudness', () => {
     expect(state.catchUpDirection).toBeNull();
   });
 
-  it('保留の秒数が 3 秒に届いても、直近の音量が戻っていれば追従モードに入らず、直近の音量も小さければ入る', () => {
-    // 保留の秒数が 3 秒の直前で、速い平均はまだ 10 dB 下にある状態
+  it('保留の秒数が上限に届いても、直近の音量が戻っていれば追従モードに入らず、直近の音量も小さければ入る', () => {
+    // 保留の秒数が上限の直前で、速い平均はまだ 10 dB 下にある状態
     const pendingOverrides = {
       fastLoudnessDb: -30,
       fastInputLoudnessDb: -30,
@@ -316,10 +362,10 @@ describe('stepTabLoudness', () => {
     expect(quiet.dropPendingSec).toBe(0);
   });
 
-  it('保留の秒数が 3 秒に届く直前に戻った音量がブロックごとに揺らいでいても、小さいブロック 1 つでは追従モードに入らない', () => {
+  it('保留の秒数が上限に届く直前に戻った音量がブロックごとに揺らいでいても、小さいブロック 1 つでは追従モードに入らない', () => {
     let state = settledState(-20);
-    // 2.9 秒間 20 dB 静かになる
-    for (let tick = 0; tick < 87; tick += 1) {
+    // 上限より 0.1 秒短い間 20 dB 静かになる
+    for (let tick = 0; tick < Math.round((HOLD_SEC - 0.1) / TICK_SEC); tick += 1) {
       state = stepTabLoudness(state, { inputDb: -40, balanceLevelDb: -40, dtSec: TICK_SEC });
     }
     // 元の音量に戻るが、ブロックの音量は 1 tick おきに +6 dB と -8 dB に揺らぐ (-8 dB のブロックは、
@@ -533,8 +579,13 @@ describe('自動補正の追従 (音量の計測と組み合わせた試算)', (
     expect(reached?.sec ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(2.5);
   });
 
-  it('音量が 10 dB 小さくなったまま続くと、補正は上限の速さを超えずに上がり、30 秒後には +10 dB に届く', () => {
-    const trace = simulateAutoBalance({ state: settledAt(-20), gainDb: 0 }, -20, () => -30, 30);
+  it('音量が 10 dB 小さくなったまま続くと、補正は上限の速さを超えずに上がり、保留の秒数 + 25 秒後には +10 dB に届く', () => {
+    const trace = simulateAutoBalance(
+      { state: settledAt(-20), gainDb: 0 },
+      -20,
+      () => -30,
+      MIXER_CONFIG.catchUpDropHoldSec + 25,
+    );
     let previousDb = 0;
     for (const point of trace) {
       expect(point.gainDb - previousDb).toBeLessThanOrEqual(
@@ -634,6 +685,61 @@ describe('estimateBalanceLevelDb', () => {
         autoMakeupDb: null,
       }),
     ).toBeNull();
+  });
+});
+
+describe('静かな区間の後の自動補正 (stepTabLoudness と stepAutoBalanceGain)', () => {
+  // -30 dB で落ち着いたタブ (目標 -24 dB、補正 +6 dB) に、quietDb の区間を quietSec 秒与えた後、
+  // 元の音量に 3 秒戻す。元の音量に戻ってからの補正の最大 (dB) を返す。
+  const maxGainAfterResume = (quietDb: number, quietSec: number): number => {
+    let state = settledAt(-30);
+    let gainDb = 6;
+    const step = (levelDb: number): void => {
+      state = stepTabLoudness(state, { inputDb: levelDb, balanceLevelDb: levelDb, dtSec: TICK_SEC });
+      gainDb = stepAutoBalanceGain({
+        gainDb,
+        loudnessDb: state.loudnessDb,
+        sounding: isTabSounding(state),
+        targetLevelDb: -24,
+        dtSec: TICK_SEC,
+      });
+    };
+    for (let tick = 0; tick < Math.round(quietSec / TICK_SEC); tick += 1) step(quietDb);
+    let maxGainDb = Number.NEGATIVE_INFINITY;
+    for (let tick = 0; tick < Math.round(3 / TICK_SEC); tick += 1) {
+      step(-30);
+      maxGainDb = Math.max(maxGainDb, gainDb);
+    }
+    return maxGainDb;
+  };
+
+  it('BGM だけが鳴る 18 秒の静かな区間 (15 dB 小さい) の後も、補正の上がりは 1 dB 未満に収まる', () => {
+    // 小さくなったと判定するまでの約 0.2 秒は、遅い平均が通常の時定数で約 0.6 dB 下がる
+    expect(maxGainAfterResume(-45, 18)).toBeLessThan(7);
+  });
+
+  it('保留の秒数を超える 30 秒の静かな区間の後は、元の音量に戻った 3 秒後には補正が元の値の 1 dB 以内に戻る', () => {
+    let state = settledAt(-30);
+    let gainDb = 6;
+    const step = (levelDb: number): void => {
+      state = stepTabLoudness(state, { inputDb: levelDb, balanceLevelDb: levelDb, dtSec: TICK_SEC });
+      gainDb = stepAutoBalanceGain({
+        gainDb,
+        loudnessDb: state.loudnessDb,
+        sounding: isTabSounding(state),
+        targetLevelDb: -24,
+        dtSec: TICK_SEC,
+      });
+    };
+    for (let tick = 0; tick < Math.round(30 / TICK_SEC); tick += 1) step(-45);
+    // 静かな区間の間は補正が上がっている (保留の後に遅い平均が下がるため)
+    expect(gainDb).toBeGreaterThan(8);
+    // 大きくなる向きの追従モードで遅い平均が戻るまでは、補正は静かな区間の間に上げた値に近いまま
+    for (let tick = 0; tick < Math.round(0.5 / TICK_SEC); tick += 1) step(-30);
+    expect(gainDb).toBeGreaterThan(8);
+    for (let tick = 0; tick < Math.round(2.5 / TICK_SEC); tick += 1) step(-30);
+    // 大きすぎる側にも小さすぎる側にもずれず、元の補正 (+6 dB) の 1 dB 以内に戻る
+    expect(Math.abs(gainDb - 6)).toBeLessThan(1);
   });
 });
 
