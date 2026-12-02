@@ -277,6 +277,8 @@ describe('stepTabLoudness', () => {
         break;
       }
     }
+    // 保留の秒数より早くは入らず (実際の時間で数えすぎない)、遅くとも 1 tick 後には入る
+    expect(fallingAtSec).toBeGreaterThanOrEqual(HOLD_SEC);
     expect(fallingAtSec).toBeLessThanOrEqual(HOLD_SEC + 1);
   });
 
@@ -736,7 +738,8 @@ describe('静かな区間の後の自動補正 (stepTabLoudness と stepAutoBala
     for (let tick = 0; tick < Math.round(0.5 / TICK_SEC); tick += 1) step(-30);
     expect(gainDb).toBeGreaterThan(8);
     for (let tick = 0; tick < Math.round(2.5 / TICK_SEC); tick += 1) step(-30);
-    expect(gainDb).toBeLessThan(7);
+    // 大きすぎる側にも小さすぎる側にもずれず、元の補正 (+6 dB) の 1 dB 以内に戻る
+    expect(Math.abs(gainDb - 6)).toBeLessThan(1);
   });
 });
 
