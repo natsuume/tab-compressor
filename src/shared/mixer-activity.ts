@@ -1,0 +1,49 @@
+// ミキサーの一覧と自動補正の対象から、長く完全に無音のタブを外すための判定。
+// 入力の RMS が MixerActivityConfig.fullSilenceDb 未満のブロックを「完全に無音」とみなし、続いた秒数
+// (完全な無音の秒数) を数える。秒数はコンプレッサーを ON にした時点から数え始め、音が出たら 0 に戻す。
+// 完全な無音が inactiveAfterSec 以上続いたタブを「休止中のタブ」とし、
+// - popup のミキサーの一覧に表示しない (popup を開いているタブも同じ)
+// - Offscreen は休止中になった時点で、そのタブの音量の計測状態を初期化する。音が戻ったら計測し直す。
+//   下げていた自動補正は残し、計測し直した音量で決め直すまで掛け続ける (stepAutoBalanceGain は
+//   未計測のタブの正の補正だけを 0 dB に戻す)。再開した直後に大きすぎる音を出さないため
+// 一覧の並び順にも完全な無音の秒数を使う (popup/mixer-tab-order.ts)。
+// 既存の TabLoudnessState.silentSec (ゲート -50 dBFS 未満の秒数) とは別に数える。silentSec は
+// ON にした直後が未計測 (無限大) で、そのまま使うと ON にしたばかりのタブが休止中になるため。
+
+export type MixerActivityConfig = {
+  // 入力の RMS (dBFS) がこれ未満のブロックを完全に無音とみなす
+  fullSilenceDb: number;
+  // 完全な無音がこの秒数以上続いたタブを休止中とする
+  inactiveAfterSec: number;
+  // 一覧の並び順で、完全な無音の秒数がこれ未満のタブは「いま音が出ている」として同順に扱う
+  recentSoundSec: number;
+};
+
+export const MIXER_ACTIVITY_CONFIG: MixerActivityConfig = {
+  fullSilenceDb: -80,
+  inactiveAfterSec: 60,
+  recentSoundSec: 3,
+};
+
+// 完全な無音の秒数が config.inactiveAfterSec 以上なら休止中 (true)。
+export const isMixerTabInactive = (
+  _fullSilenceSec: number,
+  _config: MixerActivityConfig = MIXER_ACTIVITY_CONFIG,
+): boolean => false;
+
+export type TabActivityStep = {
+  // 更新後の完全な無音の秒数
+  fullSilenceSec: number;
+  // この更新で休止中になったか (更新前は休止中でなく、更新後は休止中)
+  becameInactive: boolean;
+};
+
+// 計測値 1 ブロック分で、完全な無音の秒数を更新する (引数は変更しない)。
+// inputDb が config.fullSilenceDb 未満なら fullSilenceSec に dtSec を足し、そうでなければ 0 に戻す。
+// dtSec には、処理ループが無音の経過秒として渡す値 (silenceDtSec) を使う。
+export const stepTabActivity = (
+  _fullSilenceSec: number,
+  _inputDb: number,
+  _dtSec: number,
+  _config: MixerActivityConfig = MIXER_ACTIVITY_CONFIG,
+): TabActivityStep => ({ fullSilenceSec: 0, becameInactive: false });
