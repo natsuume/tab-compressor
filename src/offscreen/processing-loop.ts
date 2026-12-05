@@ -99,7 +99,10 @@ export const startProcessingLoop = (): void => {
 // 処理した後に呼ぶ。全タブが無音の間はタイマーが大きく間引かれることがあるが、メッセージの処理は間引かれない
 // ので、popup が最初のメーター値をすぐ受け取れる (受け取るまでミキサーの一覧は読み込み中の表示になる)。
 export const publishMeterSnapshot = (): void => {
-  const samples = listEntries().map((entry) =>
-    toMeterSample(entry, sampleGraphLevels(entry.graph), peekAutoMakeupDb(entry), peekMixerResult(entry)));
+  const nowMs = performance.now();
+  const samples = listEntries().map((entry) => {
+    const levels = sampleGraphLevels(entry.graph);
+    return toMeterSample(entry, levels, peekAutoMakeupDb(entry), peekMixerResult(entry, levels, nowMs));
+  });
   publishSamples(samples);
 };
