@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { isMixerTabInactive, MIXER_ACTIVITY_CONFIG, stepTabActivity } from './mixer-activity';
+import {
+  isMixerTabInactive,
+  MIXER_ACTIVITY_CONFIG,
+  stepRiseHoldSec,
+  stepTabActivity,
+} from './mixer-activity';
 
 describe('isMixerTabInactive', () => {
   it('完全な無音が 60 秒以上続いたら休止中', () => {
@@ -49,5 +54,32 @@ describe('stepTabActivity', () => {
     const config = { ...MIXER_ACTIVITY_CONFIG, fullSilenceDb: -60, inactiveAfterSec: 5 };
     expect(stepTabActivity(4.5, -70, 0.5, config)).toEqual({ fullSilenceSec: 5, becameInactive: true });
     expect(stepTabActivity(4.5, -60, 0.5, config)).toEqual({ fullSilenceSec: 0, becameInactive: false });
+  });
+});
+
+describe('stepRiseHoldSec', () => {
+  it('上げる向きを止める秒数は 20 秒 (小さくなる向きの保留と同じ)', () => {
+    expect(MIXER_ACTIVITY_CONFIG.riseHoldAfterResumeSec).toBe(20);
+  });
+
+  it('休止中の間は、残り秒数を 20 秒に保つ', () => {
+    expect(stepRiseHoldSec(0, 60, 0.5)).toBe(20);
+    expect(stepRiseHoldSec(12, 300, 0.5)).toBe(20);
+  });
+
+  it('休止中でなければ、残り秒数から経過秒を引く', () => {
+    expect(stepRiseHoldSec(20, 0, 0.5)).toBe(19.5);
+    expect(stepRiseHoldSec(5, 30, 1.5)).toBe(3.5);
+  });
+
+  it('残り秒数は 0 より小さくしない', () => {
+    expect(stepRiseHoldSec(0.2, 0, 0.5)).toBe(0);
+    expect(stepRiseHoldSec(0, 0, 0.5)).toBe(0);
+  });
+
+  it('config の inactiveAfterSec と riseHoldAfterResumeSec で判定する', () => {
+    const config = { ...MIXER_ACTIVITY_CONFIG, inactiveAfterSec: 10, riseHoldAfterResumeSec: 5 };
+    expect(stepRiseHoldSec(0, 10, 0.5, config)).toBe(5);
+    expect(stepRiseHoldSec(5, 9.9, 0.5, config)).toBe(4.5);
   });
 });

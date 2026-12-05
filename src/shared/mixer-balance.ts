@@ -365,6 +365,9 @@ export type AutoBalanceGainInput = {
   targetLevelDb: number;
   // 前回の tick からの経過秒
   dtSec: number;
+  // true なら上げる向きには進めない (下げる向きにはすぐ付いていく)。休止中のタブで音が戻った直後に使う
+  // (shared/mixer-activity.ts の stepRiseHoldSec)。省略時は false
+  riseHeld?: boolean;
 };
 
 // タブ 1 つ分の自動補正を 1 tick 分進めた値 (dB) を返す。補正はそのタブの音量と目標の音量だけで決まり、
@@ -374,7 +377,8 @@ export type AutoBalanceGainInput = {
 //    出さないため
 // 2. 目標の補正 = clamp(targetLevelDb - loudnessDb, config.minAutoGainDb, config.maxAutoGainDb)
 // 3. 目標の補正が gainDb 以下なら、目標の補正をそのまま返す (下げる向きはすぐに付いていく)
-// 4. それ以外は、gainDb + config.autoGainRiseDbPerSec × dtSec と目標の補正のうち小さい方を返す
+// 4. riseHeld が true なら、gainDb をそのまま返す (上げる向きには進めない)
+// 5. それ以外は、gainDb + config.autoGainRiseDbPerSec × dtSec と目標の補正のうち小さい方を返す
 //    (上げる向きは 1 秒あたり autoGainRiseDbPerSec までに抑え、目標の補正は追い越さない)
 // 状態を初期化した直後も、呼び出し側が gainDb を 0 にして渡すので、目標の補正が正なら 0 dB から
 // 上限の速さで上がっていく。
@@ -382,7 +386,7 @@ export const stepAutoBalanceGain = (
   input: AutoBalanceGainInput,
   config: MixerConfig = MIXER_CONFIG,
 ): number => {
-  const { gainDb, loudnessDb, sounding, targetLevelDb, dtSec } = input;
+  const { gainDb, loudnessDb, sounding, targetLevelDb, dtSec, riseHeld = false } = input;
   if (!sounding || loudnessDb === null) return Math.min(gainDb, 0);
   const targetGainDb = clampDb(
     targetLevelDb - loudnessDb,
@@ -390,6 +394,7 @@ export const stepAutoBalanceGain = (
     config.maxAutoGainDb,
   );
   if (targetGainDb <= gainDb) return targetGainDb;
+  if (riseHeld) return gainDb;
   return Math.min(targetGainDb, gainDb + config.autoGainRiseDbPerSec * dtSec);
 };
 

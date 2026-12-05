@@ -5,7 +5,7 @@ import {
   MIXER_SILENT_APPLY_SMOOTHING_SEC,
 } from '@/shared/constants';
 import { meanSquareToDb } from '@/shared/level-math';
-import { stepTabActivity } from '@/shared/mixer-activity';
+import { stepRiseHoldSec, stepTabActivity } from '@/shared/mixer-activity';
 import {
   computeMixerGainDb,
   estimateBalanceLevelDb,
@@ -53,7 +53,8 @@ const BYPASS_RESULT: MixerTickResult = { mixerAutoDb: null, mixerGainDb: null, f
 // 1 tick 分の計測値で全タブのミキサーを更新して GainNode に反映し、tabId ごとの表示用の値を返す。
 // 0. コンプレッサー ON の各タブで、完全な無音の秒数を進める (stepTabActivity)。完全な無音が 1 分続いて
 //    休止中になった tick で、音量の計測状態を初期化し、音が戻ったら計測し直す。自動補正は初期化せず、
-//    下げていた補正は計測し直した音量で決め直すまで残す (未計測のタブでは、2 が正の補正だけを 0 dB に戻す)
+//    下げていた補正は計測し直した音量で決め直すまで残す (未計測のタブでは、2 が正の補正だけを 0 dB に戻す)。
+//    音が戻ってから 20 秒は、2 で補正を上げる向きに進めない (stepRiseHoldSec)
 // 1. コンプレッサー ON の各タブで、揃える音量 (バランス基準の音量) の平均を更新する
 // 2. 自動追従 ON なら、各タブの自動補正を目標の音量に向けて 1 tick 分進める (stepAutoBalanceGain)。
 //    補正はタブごとに独立して決まり、他のタブの音量には依らない
@@ -87,6 +88,7 @@ export const runMixerTick = (
     if (activity.becameInactive) {
       entry.loudnessState = INITIAL_TAB_LOUDNESS_STATE;
     }
+    entry.riseHoldSec = stepRiseHoldSec(entry.riseHoldSec, entry.fullSilenceSec, silenceDtSec);
     const balanceLevelDb = estimateBalanceLevelDb({
       compressedMeanSquare: levels.compressedMeanSquare,
       staticCompensationDb: estimateAutoMakeupCompensationDb(entry.params),
@@ -106,6 +108,7 @@ export const runMixerTick = (
         sounding,
         targetLevelDb,
         dtSec,
+        riseHeld: entry.riseHoldSec > 0,
       })
       : 0;
     const mixerGainDb = computeMixerGainDb(

@@ -1,3 +1,5 @@
+import { MIXER_CONFIG } from './mixer-balance';
+
 // ミキサーの一覧と自動補正の対象から、長く完全に無音のタブを外すための判定。
 // 入力の RMS が MixerActivityConfig.fullSilenceDb 未満のブロックを「完全に無音」とみなし、続いた秒数
 // (完全な無音の秒数) を数える。秒数はコンプレッサーを ON にした時点から数え始め、音が出たら 0 に戻す。
@@ -6,6 +8,10 @@
 // - Offscreen は休止中になった時点で、そのタブの音量の計測状態を初期化する。音が戻ったら計測し直す。
 //   下げていた自動補正は残し、計測し直した音量で決め直すまで掛け続ける (stepAutoBalanceGain は
 //   未計測のタブの正の補正だけを 0 dB に戻す)。再開した直後に大きすぎる音を出さないため
+// - 音が戻ってから riseHoldAfterResumeSec の間は、自動補正を上げる向きに進めない (stepRiseHoldSec)。
+//   計測し直すと、小さくなる向きの保留 (MIXER_CONFIG.catchUpDropHoldSec) の基準になる前の音量が無くなる。
+//   そのままでは、再開直後の静かな区間 (イントロなど) の音量に合わせて補正を上げ、本編が始まった直後に
+//   大きすぎる音を出すため。下げる向きにはすぐ付いていく
 // 一覧の並び順にも完全な無音の秒数を使う (popup/mixer-tab-order.ts)。
 // 既存の TabLoudnessState.silentSec (ゲート -50 dBFS 未満の秒数) とは別に数える。silentSec は
 // ON にした直後が未計測 (無限大) で、そのまま使うと ON にしたばかりのタブが休止中になるため。
@@ -17,12 +23,16 @@ export type MixerActivityConfig = {
   inactiveAfterSec: number;
   // 一覧の並び順で、完全な無音の秒数がこれ未満のタブは「いま音が出ている」として同順に扱う
   recentSoundSec: number;
+  // 休止中のタブで音が戻ってから、自動補正を上げる向きに進めない秒数
+  riseHoldAfterResumeSec: number;
 };
 
 export const MIXER_ACTIVITY_CONFIG: MixerActivityConfig = {
   fullSilenceDb: -80,
   inactiveAfterSec: 60,
   recentSoundSec: 10,
+  // 小さくなる向きの保留と同じ待ち時間にする
+  riseHoldAfterResumeSec: MIXER_CONFIG.catchUpDropHoldSec,
 };
 
 // 完全な無音の秒数が config.inactiveAfterSec 以上なら休止中 (true)。
@@ -57,4 +67,18 @@ export const stepTabActivity = (
     becameInactive:
       !isMixerTabInactive(fullSilenceSec, config) && isMixerTabInactive(nextFullSilenceSec, config),
   };
+};
+
+// 休止中のタブで音が戻ってから、自動補正を上げる向きに進めない残り秒数を 1 tick 分進める。
+// fullSilenceSec (この tick で更新した後の完全な無音の秒数) が休止中なら config.riseHoldAfterResumeSec を返し、
+// そうでなければ riseHoldSec から dtSec を引いた値 (0 未満にはしない) を返す。休止中の間は残り秒数を保ち、
+// 音が戻ってから減らし始める。残り秒数が 0 より大きい間、呼び出し側は stepAutoBalanceGain に riseHeld を渡す。
+export const stepRiseHoldSec = (
+  riseHoldSec: number,
+  fullSilenceSec: number,
+  dtSec: number,
+  config: MixerActivityConfig = MIXER_ACTIVITY_CONFIG,
+): number => {
+  if (isMixerTabInactive(fullSilenceSec, config)) return config.riseHoldAfterResumeSec;
+  return Math.max(0, riseHoldSec - dtSec);
 };

@@ -29,6 +29,9 @@ export type RegistryEntry = {
   // fullSilenceSec を最後に進めた、または 0 に戻した時刻 (performance.now() のミリ秒)。処理ループは
   // この時刻からの経過秒を足す。ON にした直後の tick で、ON にする前の時間まで無音として数えないため
   fullSilenceUpdatedAtMs: number;
+  // 休止中のタブで音が戻ってから、自動補正を上げる向きに進めない残り秒数。処理ループが stepRiseHoldSec で
+  // 毎 tick 進める
+  riseHoldSec: number;
 };
 
 let audioContext: AudioContext | null = null;
@@ -102,6 +105,7 @@ export const setStreamForTab = async (
     autoBalanceGainDb: 0,
     fullSilenceSec: 0,
     fullSilenceUpdatedAtMs: performance.now(),
+    riseHoldSec: 0,
   });
   watchStreamLifecycle(tabId, graph);
 };
@@ -135,6 +139,7 @@ export const setTabEnabled = (
     entry.autoBalanceGainDb = 0;
     entry.fullSilenceSec = 0;
     entry.fullSilenceUpdatedAtMs = performance.now();
+    entry.riseHoldSec = 0;
   }
   entry.params = params;
   setGraphEnabled(entry.graph, enabled, params, getAudioContext().currentTime);
@@ -160,6 +165,7 @@ export const resetTabMixer = (tabId: number): boolean => {
   entry.mixerOffsetDb = 0;
   entry.loudnessState = INITIAL_TAB_LOUDNESS_STATE;
   entry.autoBalanceGainDb = 0;
+  entry.riseHoldSec = 0;
   return true;
 };
 
