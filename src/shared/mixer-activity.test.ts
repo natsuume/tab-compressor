@@ -50,9 +50,14 @@ describe('stepTabActivity', () => {
     expect(isMixerTabInactive(next.fullSilenceSec)).toBe(false);
   });
 
-  it('1 回の更新で足す秒数は 30 秒まで (静かなブロック 1 つだけでは休止中にならない)', () => {
+  it('音が出ていた直後の最初の静かなブロックでは、足す秒数を 30 秒までにする', () => {
     expect(stepTabActivity(0, -100, 100)).toEqual({ fullSilenceSec: 30, becameInactive: false });
-    expect(stepTabActivity(30, -100, 100)).toEqual({ fullSilenceSec: 60, becameInactive: true });
+    expect(stepTabActivity(0, -100, 0.5)).toEqual({ fullSilenceSec: 0.5, becameInactive: false });
+  });
+
+  it('直前のブロックも完全に無音なら、経過秒を上限なしで足す', () => {
+    expect(stepTabActivity(30, -100, 100)).toEqual({ fullSilenceSec: 130, becameInactive: true });
+    expect(stepTabActivity(0.5, -100, 70)).toEqual({ fullSilenceSec: 70.5, becameInactive: true });
   });
 
   it('config の fullSilenceDb と inactiveAfterSec で判定する', () => {
@@ -72,12 +77,12 @@ describe('stepRiseHoldSec', () => {
     expect(stepRiseHoldSec(12, 300, false, 0.5)).toBe(20);
   });
 
-  it('休止中でなく、音が出ているタブなら、残り秒数から経過秒を引く', () => {
+  it('休止中でなく、このブロックで音量を計測したなら、残り秒数から経過秒を引く', () => {
     expect(stepRiseHoldSec(20, 0, true, 0.5)).toBe(19.5);
     expect(stepRiseHoldSec(5, 30, true, 1.5)).toBe(3.5);
   });
 
-  it('休止中でなくても、音が出ているタブでなければ (計測し直す前など) 残り秒数を減らさない', () => {
+  it('休止中でなくても、このブロックで音量を計測していなければ (ゲート未満など) 残り秒数を減らさない', () => {
     expect(stepRiseHoldSec(20, 0, false, 0.5)).toBe(20);
     expect(stepRiseHoldSec(7, 10, false, 1.5)).toBe(7);
   });
