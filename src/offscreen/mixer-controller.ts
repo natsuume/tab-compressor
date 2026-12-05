@@ -68,7 +68,8 @@ const BYPASS_RESULT: MixerTickResult = { mixerAutoDb: null, mixerGainDb: null, f
 //    GainNode が古い補正の値から時定数をかけて移る間だけ意図しない音量になるのを防ぐため
 // 自動追従 OFF の間も 1 は続け、ON に戻したときにすぐ補正を始められるようにする。2 は行わず、
 // 自動補正を 0 dB に保つ。OFF の間も補正を進めておくと、ON にした時点で溜まった正の補正が
-// 上げる向きの速さの上限を経ずに掛かるため。
+// 上げる向きの速さの上限を経ずに掛かるため。同じ理由で、OFF の間は 1 で覚えた大きくなる前の値
+// (levelsBeforeRise) を捨てる。OFF の前に覚えた補正を、ON に戻した直後の大きな音の後に戻さないため。
 // dtSec は平均の更新と補正の上げる速さに使う経過秒、silenceDtSec は無音が続いた時間 (完全な無音の秒数を
 // 含む) を数えるための経過秒 (処理ループが dtSec より大きい上限で抑えた実際の経過秒)。
 export const runMixerTick = (
@@ -100,6 +101,9 @@ export const runMixerTick = (
       silenceDtSec,
       autoBalanceGainDb: entry.autoBalanceGainDb,
     });
+    if (!autoBalance && entry.loudnessState.levelsBeforeRise !== null) {
+      entry.loudnessState = { ...entry.loudnessState, levelsBeforeRise: null };
+    }
     const sounding = isTabSounding(entry.loudnessState);
     // このブロックで音量を計測したか (ゲート以上で、バランス基準の音量を計測でき、計測済みのタブ)。
     const measured =
