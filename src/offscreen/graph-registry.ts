@@ -93,6 +93,8 @@ export const setStreamForTab = async (
     removeTab(tabId);
   }
   const stream = await captureStream(streamId);
+  // キャプチャを取り直したとき (GRAPH_LOST の後の再 attach など) も、ON にしたときと同じく自動 Makeup と
+  // ミキサーの状態を初期値から始め直す。完全な無音の秒数と、上げる向きの保留 (riseHoldSec) も引き継がない。
   // ミキサーの自動補正は 0 dB から始めるため、mixerGain の初期値は手動オフセットだけにする。
   const graph = createAudioGraph(getAudioContext(), stream, params, enabled, mixerOffsetDb);
   entries.set(tabId, {
