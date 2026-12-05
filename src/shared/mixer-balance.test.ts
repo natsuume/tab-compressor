@@ -513,6 +513,16 @@ describe('stepAutoBalanceGain', () => {
     expect(stepAutoBalanceGain(soundingInput({ loudnessDb: 0 }))).toBe(MIXER_CONFIG.minAutoGainDb);
   });
 
+  it('riseHeld が true なら、目標の補正が今の補正より大きくても上げない', () => {
+    // 目標の補正は -24 - (-30) = +6 dB
+    expect(stepAutoBalanceGain(soundingInput({ loudnessDb: -30, gainDb: -3, riseHeld: true }))).toBe(-3);
+    expect(stepAutoBalanceGain(soundingInput({ loudnessDb: -30, gainDb: 0, riseHeld: true }))).toBe(0);
+  });
+
+  it('riseHeld が true でも、下げる向きにはすぐに目標の補正にする', () => {
+    expect(stepAutoBalanceGain(soundingInput({ gainDb: 3, riseHeld: true }))).toBe(-4);
+  });
+
   it('音が出ていなければ、正の補正は 0 dB に戻し、負の補正は据え置く', () => {
     expect(stepAutoBalanceGain(soundingInput({ sounding: false, gainDb: 6 }))).toBe(0);
     expect(stepAutoBalanceGain(soundingInput({ sounding: false, gainDb: -5 }))).toBe(-5);

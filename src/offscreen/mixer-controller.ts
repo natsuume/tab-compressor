@@ -5,10 +5,13 @@ import {
   MIXER_SILENT_APPLY_SMOOTHING_SEC,
 } from '@/shared/constants';
 import { meanSquareToDb } from '@/shared/level-math';
+import { stepRiseHoldSec, stepTabActivity } from '@/shared/mixer-activity';
 import {
   computeMixerGainDb,
   estimateBalanceLevelDb,
+  INITIAL_TAB_LOUDNESS_STATE,
   isTabSounding,
+  MIXER_CONFIG,
   stepAutoBalanceGain,
   stepTabLoudness,
 } from '@/shared/mixer-balance';
@@ -42,11 +45,18 @@ export type MixerTickResult = {
   mixerAutoDb: number | null;
   // mixerGain に掛けている合計 (dB)。bypass 中は null
   mixerGainDb: number | null;
+  // 完全な無音が続いた秒数。bypass 中は null
+  fullSilenceSec: number | null;
 };
 
-const BYPASS_RESULT: MixerTickResult = { mixerAutoDb: null, mixerGainDb: null };
+const BYPASS_RESULT: MixerTickResult = { mixerAutoDb: null, mixerGainDb: null, fullSilenceSec: null };
 
 // 1 tick 分の計測値で全タブのミキサーを更新して GainNode に反映し、tabId ごとの表示用の値を返す。
+// 0. コンプレッサー ON の各タブで、完全な無音の秒数を進める (stepTabActivity)。完全な無音が 1 分続いて
+//    休止中になった tick で、音量の計測状態を初期化し、音が戻ったら計測し直す。上げていた自動補正は 0 dB に
+//    戻し、下げていた補正は計測し直した音量で決め直すまで残す。
+//    音が戻ってから、音量を計測したブロックが合わせて 20 秒になるまでは、2 で補正を上げる向きに進めない
+//    (stepRiseHoldSec)
 // 1. コンプレッサー ON の各タブで、揃える音量 (バランス基準の音量) の平均を更新する
 // 2. 自動追従 ON なら、各タブの自動補正を目標の音量に向けて 1 tick 分進める (stepAutoBalanceGain)。
 //    補正はタブごとに独立して決まり、他のタブの音量には依らない
@@ -57,8 +67,8 @@ const BYPASS_RESULT: MixerTickResult = { mixerAutoDb: null, mixerGainDb: null };
 // 自動追従 OFF の間も 1 は続け、ON に戻したときにすぐ補正を始められるようにする。2 は行わず、
 // 自動補正を 0 dB に保つ。OFF の間も補正を進めておくと、ON にした時点で溜まった正の補正が
 // 上げる向きの速さの上限を経ずに掛かるため。
-// dtSec は平均の更新と補正の上げる速さに使う経過秒、silenceDtSec は無音が続いた時間を数えるための
-// 経過秒 (処理ループが dtSec より大きい上限で抑えた実際の経過秒)。
+// dtSec は平均の更新と補正の上げる速さに使う経過秒、silenceDtSec は無音が続いた時間 (完全な無音の秒数を
+// 含む) を数えるための経過秒 (処理ループが dtSec より大きい上限で抑えた実際の経過秒)。
 export const runMixerTick = (
   inputs: readonly MixerTickInput[],
   dtSec: number,
@@ -69,18 +79,36 @@ export const runMixerTick = (
 
   const results = new Map<number, MixerTickResult>();
   for (const { entry, levels, autoMakeupDb } of enabledInputs) {
+    const inputDb = meanSquareToDb(levels.inputMeanSquare);
+    const activity = stepTabActivity(entry.fullSilenceSec, inputDb, silenceDtSec);
+    entry.fullSilenceSec = activity.fullSilenceSec;
+    if (activity.becameInactive) {
+      entry.loudnessState = INITIAL_TAB_LOUDNESS_STATE;
+      entry.autoBalanceGainDb = Math.min(entry.autoBalanceGainDb, 0);
+    }
     const balanceLevelDb = estimateBalanceLevelDb({
       compressedMeanSquare: levels.compressedMeanSquare,
       staticCompensationDb: estimateAutoMakeupCompensationDb(entry.params),
       autoMakeupDb,
     });
     entry.loudnessState = stepTabLoudness(entry.loudnessState, {
-      inputDb: meanSquareToDb(levels.inputMeanSquare),
+      inputDb,
       balanceLevelDb,
       dtSec,
       silenceDtSec,
     });
     const sounding = isTabSounding(entry.loudnessState);
+    // このブロックで音量を計測したか (ゲート以上で、バランス基準の音量を計測でき、計測済みのタブ)。
+    const measured =
+      inputDb >= MIXER_CONFIG.gateDb
+      && balanceLevelDb !== null
+      && entry.loudnessState.loudnessDb !== null;
+    entry.riseHoldSec = stepRiseHoldSec(
+      entry.riseHoldSec,
+      entry.fullSilenceSec,
+      measured,
+      silenceDtSec,
+    );
     entry.autoBalanceGainDb = autoBalance
       ? stepAutoBalanceGain({
         gainDb: entry.autoBalanceGainDb,
@@ -88,6 +116,7 @@ export const runMixerTick = (
         sounding,
         targetLevelDb,
         dtSec,
+        riseHeld: entry.riseHoldSec > 0,
       })
       : 0;
     const mixerGainDb = computeMixerGainDb(
@@ -113,6 +142,7 @@ export const runMixerTick = (
     results.set(entry.tabId, {
       mixerAutoDb: autoBalance ? entry.autoBalanceGainDb : null,
       mixerGainDb,
+      fullSilenceSec: entry.fullSilenceSec,
     });
   }
 

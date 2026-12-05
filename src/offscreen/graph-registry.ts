@@ -23,6 +23,12 @@ export type RegistryEntry = {
   loudnessState: TabLoudnessState;
   // mixerGain に掛けているミキサーの自動補正 (dB)。処理ループが stepAutoBalanceGain で毎 tick 進める
   autoBalanceGainDb: number;
+  // 完全な無音が続いた秒数 (shared/mixer-activity.ts)。コンプレッサーを ON にした時点から数える。
+  // 処理ループが stepTabActivity で毎 tick 進める
+  fullSilenceSec: number;
+  // 休止中のタブで音が戻ってから、自動補正を上げる向きに進めない残り秒数。処理ループが stepRiseHoldSec で
+  // 毎 tick 進める
+  riseHoldSec: number;
 };
 
 let audioContext: AudioContext | null = null;
@@ -84,6 +90,8 @@ export const setStreamForTab = async (
     removeTab(tabId);
   }
   const stream = await captureStream(streamId);
+  // キャプチャを取り直したとき (GRAPH_LOST の後の再 attach など) も、ON にしたときと同じく自動 Makeup と
+  // ミキサーの状態を初期値から始め直す。完全な無音の秒数と、上げる向きの保留 (riseHoldSec) も引き継がない。
   // ミキサーの自動補正は 0 dB から始めるため、mixerGain の初期値は手動オフセットだけにする。
   const graph = createAudioGraph(getAudioContext(), stream, params, enabled, mixerOffsetDb);
   entries.set(tabId, {
@@ -94,6 +102,8 @@ export const setStreamForTab = async (
     mixerOffsetDb,
     loudnessState: INITIAL_TAB_LOUDNESS_STATE,
     autoBalanceGainDb: 0,
+    fullSilenceSec: 0,
+    riseHoldSec: 0,
   });
   watchStreamLifecycle(tabId, graph);
 };
@@ -119,11 +129,14 @@ export const setTabEnabled = (
   const entry = entries.get(tabId);
   if (entry === undefined) return false;
   // コンプレッサーの ON / OFF を切り替えたときは、自動 Makeup とミキサーを初期状態から始め直す。
+  // 完全な無音の秒数も 0 に戻し、ON にした時点から数える。
   // setGraphEnabled が graph.enabled を書き換えるため、その前に判定する。
   if (entry.graph.enabled !== enabled) {
     entry.autoMakeupState = INITIAL_AUTO_MAKEUP_STATE;
     entry.loudnessState = INITIAL_TAB_LOUDNESS_STATE;
     entry.autoBalanceGainDb = 0;
+    entry.fullSilenceSec = 0;
+    entry.riseHoldSec = 0;
   }
   entry.params = params;
   setGraphEnabled(entry.graph, enabled, params, getAudioContext().currentTime);
@@ -143,6 +156,8 @@ export const setTabMixerOffset = (tabId: number, offsetDb: number): boolean => {
 // 手動オフセットを 0 dB に、自動補正を 0 dB に戻し、音量の計測状態を初期化する。新しいページで
 // 音が出るまでは、そのタブの自動補正を 0 dB のままにする (isTabSounding が false になる)。
 // GainNode への反映は処理ループが毎 tick 行うため、ここでは状態の更新のみ行う。
+// 休止中のタブで音が戻った後に自動補正を上げない保留 (riseHoldSec) と完全な無音の秒数は、ページではなく
+// 音に対するものなので変えない。
 export const resetTabMixer = (tabId: number): boolean => {
   const entry = entries.get(tabId);
   if (entry === undefined) return false;
