@@ -159,13 +159,14 @@ export const setTabMixerOffset = (tabId: number, offsetDb: number): boolean => {
 // 手動オフセットを 0 dB に、自動補正を 0 dB に戻し、音量の計測状態を初期化する。新しいページで
 // 音が出るまでは、そのタブの自動補正を 0 dB のままにする (isTabSounding が false になる)。
 // GainNode への反映は処理ループが毎 tick 行うため、ここでは状態の更新のみ行う。
+// 休止中のタブで音が戻った後に自動補正を上げない保留 (riseHoldSec) と完全な無音の秒数は、ページではなく
+// 音に対するものなので変えない。
 export const resetTabMixer = (tabId: number): boolean => {
   const entry = entries.get(tabId);
   if (entry === undefined) return false;
   entry.mixerOffsetDb = 0;
   entry.loudnessState = INITIAL_TAB_LOUDNESS_STATE;
   entry.autoBalanceGainDb = 0;
-  entry.riseHoldSec = 0;
   return true;
 };
 

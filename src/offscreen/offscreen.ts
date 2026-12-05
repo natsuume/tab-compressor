@@ -11,8 +11,12 @@ import {
   stopMonitoringTab,
   updateTabParams,
 } from './graph-registry';
+import { listenMeterRequests } from './meter-broadcaster';
 import { applyMixerSettings } from './mixer-controller';
 import { runProcessingTickNow, startProcessingLoop } from './processing-loop';
+
+// popup を開いたときに useTabMeters が送る要求で、次のタイマーを待たずにメーター値を配信する。
+listenMeterRequests(runProcessingTickNow);
 
 type TargetedEnvelope = { target?: unknown };
 

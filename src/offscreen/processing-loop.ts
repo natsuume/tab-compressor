@@ -78,9 +78,9 @@ export const startProcessingLoop = (): void => {
 };
 
 // 処理ループが動いていれば、次のタイマーを待たずに 1 tick 分の処理を行い、メーター値を配信する。
-// popup を開いたときに SW から届くメッセージ (SET_ENABLED / SET_STREAM) を処理した後に呼ぶ。全タブが無音の間は
-// タイマーが大きく間引かれることがあるが、メッセージの処理は間引かれないので、popup が最初のメーター値を
-// すぐ受け取れる (受け取るまでミキサーの一覧は読み込み中の表示になる)。
+// popup からの配信の要求を受けたときと、popup を開いたときに SW から届くメッセージ (SET_ENABLED / SET_STREAM) を
+// 処理した後に呼ぶ。全タブが無音の間はタイマーが大きく間引かれることがあるが、メッセージの処理は間引かれない
+// ので、popup が最初のメーター値をすぐ受け取れる (受け取るまでミキサーの一覧は読み込み中の表示になる)。
 export const runProcessingTickNow = (): void => {
   if (timerId === null) return;
   tick();

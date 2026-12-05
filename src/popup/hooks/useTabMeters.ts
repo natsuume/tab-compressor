@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { BROADCAST_CHANNEL_METERS } from '@/shared/constants';
+import { BROADCAST_CHANNEL_METER_REQUESTS, BROADCAST_CHANNEL_METERS } from '@/shared/constants';
 import type { MeterBatch } from '@/shared/meter-sample';
 import type { MeterValues } from './useMeterStream';
 
@@ -8,7 +8,7 @@ const EMPTY_TAB_METERS: ReadonlyMap<number, MeterValues> = new Map();
 // 最初のメーター値を待つ時間の上限 (ミリ秒)。Offscreen が計測しているタブが無いと配信が届かないため、
 // この時間を過ぎたら、届いていなくても isReady を true にする。全タブが無音の間は Offscreen のタイマーが
 // 1 秒に 1 回程度に間引かれることがあるので、最初の配信がそれだけ遅れても間に合う長さにする
-// (popup を開いたときは、Offscreen が SW からのメッセージを処理した直後にも配信する)。
+// (Offscreen は、popup からの配信の要求を受けたときにも、タイマーを待たずに配信する)。
 const FIRST_BATCH_TIMEOUT_MS = 3000;
 
 export type UseTabMetersResult = {
@@ -42,6 +42,11 @@ export const useTabMeters = (): UseTabMetersResult => {
     };
 
     channel.addEventListener('message', onMessage);
+
+    // 受信を始めてから、Offscreen に次のタイマーを待たずに配信するよう求める。Offscreen が無ければ誰も受けない。
+    const requestChannel = new BroadcastChannel(BROADCAST_CHANNEL_METER_REQUESTS);
+    requestChannel.postMessage(null);
+    requestChannel.close();
 
     const tick = (): void => {
       setMeters(latestRef.current);
