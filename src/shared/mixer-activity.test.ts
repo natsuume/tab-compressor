@@ -50,6 +50,11 @@ describe('stepTabActivity', () => {
     expect(isMixerTabInactive(next.fullSilenceSec)).toBe(false);
   });
 
+  it('1 回の更新で足す秒数は 30 秒まで (静かなブロック 1 つだけでは休止中にならない)', () => {
+    expect(stepTabActivity(0, -100, 100)).toEqual({ fullSilenceSec: 30, becameInactive: false });
+    expect(stepTabActivity(30, -100, 100)).toEqual({ fullSilenceSec: 60, becameInactive: true });
+  });
+
   it('config の fullSilenceDb と inactiveAfterSec で判定する', () => {
     const config = { ...MIXER_ACTIVITY_CONFIG, fullSilenceDb: -60, inactiveAfterSec: 5 };
     expect(stepTabActivity(4.5, -70, 0.5, config)).toEqual({ fullSilenceSec: 5, becameInactive: true });
@@ -63,23 +68,28 @@ describe('stepRiseHoldSec', () => {
   });
 
   it('休止中の間は、残り秒数を 20 秒に保つ', () => {
-    expect(stepRiseHoldSec(0, 60, 0.5)).toBe(20);
-    expect(stepRiseHoldSec(12, 300, 0.5)).toBe(20);
+    expect(stepRiseHoldSec(0, 60, false, 0.5)).toBe(20);
+    expect(stepRiseHoldSec(12, 300, false, 0.5)).toBe(20);
   });
 
-  it('休止中でなければ、残り秒数から経過秒を引く', () => {
-    expect(stepRiseHoldSec(20, 0, 0.5)).toBe(19.5);
-    expect(stepRiseHoldSec(5, 30, 1.5)).toBe(3.5);
+  it('休止中でなく、音が出ているタブなら、残り秒数から経過秒を引く', () => {
+    expect(stepRiseHoldSec(20, 0, true, 0.5)).toBe(19.5);
+    expect(stepRiseHoldSec(5, 30, true, 1.5)).toBe(3.5);
+  });
+
+  it('休止中でなくても、音が出ているタブでなければ (計測し直す前など) 残り秒数を減らさない', () => {
+    expect(stepRiseHoldSec(20, 0, false, 0.5)).toBe(20);
+    expect(stepRiseHoldSec(7, 10, false, 1.5)).toBe(7);
   });
 
   it('残り秒数は 0 より小さくしない', () => {
-    expect(stepRiseHoldSec(0.2, 0, 0.5)).toBe(0);
-    expect(stepRiseHoldSec(0, 0, 0.5)).toBe(0);
+    expect(stepRiseHoldSec(0.2, 0, true, 0.5)).toBe(0);
+    expect(stepRiseHoldSec(0, 0, true, 0.5)).toBe(0);
   });
 
   it('config の inactiveAfterSec と riseHoldAfterResumeSec で判定する', () => {
     const config = { ...MIXER_ACTIVITY_CONFIG, inactiveAfterSec: 10, riseHoldAfterResumeSec: 5 };
-    expect(stepRiseHoldSec(0, 10, 0.5, config)).toBe(5);
-    expect(stepRiseHoldSec(5, 9.9, 0.5, config)).toBe(4.5);
+    expect(stepRiseHoldSec(0, 10, false, 0.5, config)).toBe(5);
+    expect(stepRiseHoldSec(5, 9.9, true, 0.5, config)).toBe(4.5);
   });
 });

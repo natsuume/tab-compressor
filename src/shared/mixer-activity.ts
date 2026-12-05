@@ -25,6 +25,9 @@ export type MixerActivityConfig = {
   recentSoundSec: number;
   // 休止中のタブで音が戻ってから、自動補正を上げる向きに進めない秒数
   riseHoldAfterResumeSec: number;
+  // 完全な無音の秒数に 1 回の更新で足す秒数の上限。inactiveAfterSec より小さくし、休止中になるには
+  // 静かなブロックが 2 回以上要るようにする
+  maxSilenceStepSec: number;
 };
 
 export const MIXER_ACTIVITY_CONFIG: MixerActivityConfig = {
@@ -33,6 +36,7 @@ export const MIXER_ACTIVITY_CONFIG: MixerActivityConfig = {
   recentSoundSec: 10,
   // 小さくなる向きの保留と同じ待ち時間にする
   riseHoldAfterResumeSec: MIXER_CONFIG.catchUpDropHoldSec,
+  maxSilenceStepSec: 30,
 };
 
 // 完全な無音の秒数が config.inactiveAfterSec 以上なら休止中 (true)。
@@ -49,19 +53,22 @@ export type TabActivityStep = {
 };
 
 // 計測値 1 ブロック分で、完全な無音の秒数を更新する (引数は変更しない)。
-// inputDb が config.fullSilenceDb 未満なら fullSilenceSec に dtSec を足し、そうでなければ 0 に戻す。
-// dtSec には、前回この秒数を進めた時刻 (0 に戻した直後は戻した時刻) からの実際の経過秒を、上限を設けずに
-// 渡す。全タブが無音の間は Offscreen のタイマーが大きく間引かれることがあり、上限を設けると 1 分に届くまでに
-// 実際の時間より長くかかるため。上限が無いので、スリープからの復帰などで tick の間隔が大きく空いた直後に
-// 静かなブロックが来ると、空いた時間をまとめて無音と数える (休止中になって計測をやり直すだけで、音が出れば
-// 一覧に戻る)。
+// inputDb が config.fullSilenceDb 未満なら fullSilenceSec に dtSec (config.maxSilenceStepSec まで) を足し、
+// そうでなければ 0 に戻す。
+// dtSec には、前回この秒数を進めた時刻 (0 に戻した直後は戻した時刻) からの実際の経過秒を渡す。
+// 全タブが無音の間は Offscreen のタイマーが大きく間引かれることがあり、処理ループの経過秒の上限
+// (1 tick 1.5 秒) で数えると、1 分に届くまでに実際の時間より長くかかるため。1 回に足す秒数を
+// maxSilenceStepSec (30 秒) までにして、スリープからの復帰などで tick の間隔が大きく空いた直後の静かな
+// ブロック 1 つだけでは休止中にならないようにする。タイマーが 1 分に 1 回まで間引かれても、2 回の更新で
+// 1 分に届く。
 export const stepTabActivity = (
   fullSilenceSec: number,
   inputDb: number,
   dtSec: number,
   config: MixerActivityConfig = MIXER_ACTIVITY_CONFIG,
 ): TabActivityStep => {
-  const nextFullSilenceSec = inputDb < config.fullSilenceDb ? fullSilenceSec + dtSec : 0;
+  const nextFullSilenceSec =
+    inputDb < config.fullSilenceDb ? fullSilenceSec + Math.min(dtSec, config.maxSilenceStepSec) : 0;
   return {
     fullSilenceSec: nextFullSilenceSec,
     becameInactive:
@@ -69,16 +76,21 @@ export const stepTabActivity = (
   };
 };
 
-// 休止中のタブで音が戻ってから、自動補正を上げる向きに進めない残り秒数を 1 tick 分進める。
-// fullSilenceSec (この tick で更新した後の完全な無音の秒数) が休止中なら config.riseHoldAfterResumeSec を返し、
-// そうでなければ riseHoldSec から dtSec を引いた値 (0 未満にはしない) を返す。休止中の間は残り秒数を保ち、
-// 音が戻ってから減らし始める。残り秒数が 0 より大きい間、呼び出し側は stepAutoBalanceGain に riseHeld を渡す。
+// 休止中のタブで音が戻ってから、自動補正を上げる向きに進めない残り秒数を 1 tick 分進める。上から順に判定する。
+// 1. fullSilenceSec (この tick で更新した後の完全な無音の秒数) が休止中なら config.riseHoldAfterResumeSec を返す
+// 2. sounding (この tick で更新した後の isTabSounding の結果) が false なら riseHoldSec をそのまま返す
+// 3. それ以外は riseHoldSec から dtSec を引いた値 (0 未満にはしない) を返す
+// 休止中の間は残り秒数を保ち、音量を計測し直して音が出ているタブになってから減らし始める。
+// -80 dBFS 以上でもゲート (-50 dBFS) 未満の音では計測が始まらないため、その間に残り秒数を使い切らないようにする。
+// 残り秒数が 0 より大きい間、呼び出し側は stepAutoBalanceGain に riseHeld を渡す。
 export const stepRiseHoldSec = (
   riseHoldSec: number,
   fullSilenceSec: number,
+  sounding: boolean,
   dtSec: number,
   config: MixerActivityConfig = MIXER_ACTIVITY_CONFIG,
 ): number => {
   if (isMixerTabInactive(fullSilenceSec, config)) return config.riseHoldAfterResumeSec;
+  if (!sounding) return riseHoldSec;
   return Math.max(0, riseHoldSec - dtSec);
 };
