@@ -590,9 +590,11 @@ describe('stepTabLoudness: 大きくなる向きの追従モードに入る直�
       autoBalanceGainDb: 6,
     });
     expect(next.catchUpDirection).toBe('rising');
+    // まだ戻していない間は、遅い平均が覚えた値より 0.5 dB を超えて大きいので raisedSec も進む
     expect(next.levelsBeforeRise).toEqual({
       ...REMEMBERED,
       elapsedSec: REMEMBERED.elapsedSec + MIXER_CONFIG.fastLoudnessTimeConstantSec,
+      raisedSec: REMEMBERED.raisedSec + MIXER_CONFIG.fastLoudnessTimeConstantSec,
     });
   });
 
@@ -634,8 +636,11 @@ describe('stepTabLoudness: 大きくなる向きの追従モードに入る直�
 
   it('覚えてからの経過秒が levelsBeforeRiseMemorySec を超えたとき、音量が覚えた値の近くにあれば捨てる (ちょうどなら残す)', () => {
     const measurement = { inputDb: INPUT_DB, balanceLevelDb: -30, dtSec: 0.5, silenceDtSec: 1, autoBalanceGainDb: 6 };
+    // 戻し終えた後 (awaitingRevert が false) で、遅い平均と速い平均は覚えた値 + 5 dB 以下
     const atLimit = stepTabLoudness(
-      settledState(-30, { levelsBeforeRise: { ...REMEMBERED, elapsedSec: MEMORY_SEC - 1 } }),
+      settledState(-30, {
+        levelsBeforeRise: { ...REMEMBERED, elapsedSec: MEMORY_SEC - 1, awaitingRevert: false },
+      }),
       measurement,
     );
     expect(atLimit.levelsBeforeRise?.elapsedSec).toBe(MEMORY_SEC);
@@ -651,8 +656,9 @@ describe('stepTabLoudness: 大きくなる向きの追従モードに入る直�
       { ...measurement, balanceLevelDb: -20 },
     );
     expect(raised.levelsBeforeRise?.raisedSec).toBeCloseTo(REMEMBERED.raisedSec + 1);
+    // 戻し終えた後で、どの平均も覚えた値 + 5 dB 以下
     const near = stepTabLoudness(
-      settledState(-30, { levelsBeforeRise: REMEMBERED }),
+      settledState(-30, { levelsBeforeRise: { ...REMEMBERED, awaitingRevert: false } }),
       { ...measurement, balanceLevelDb: -30 },
     );
     expect(near.levelsBeforeRise?.raisedSec).toBe(REMEMBERED.raisedSec);
@@ -704,6 +710,27 @@ describe('stepTabLoudness: 大きくなる向きの追従モードに入る直�
     expect(rising.catchUpDirection).toBe('rising');
     expect(rising.levelsBeforeRise).toBeNull();
     expect(rising.louderReturnSec).toBe(0);
+  });
+
+  it('levelsBeforeRiseMemorySec を過ぎても、まだ戻していない間に遅い平均が覚えた値より 0.5 dB を超えて大きければ (5 dB 未満でも) 捨てない', () => {
+    // 遅い平均が覚えた値より 2 dB 大きく、速い平均はまだ戻す条件 (上がった分の半分以内) まで下がっていない
+    const state = settledState(-30, {
+      inputLoudnessDb: -20,
+      fastInputLoudnessDb: -20,
+      recentInputLoudnessDb: -20,
+      fastLoudnessDb: -30,
+      levelsBeforeRise: { ...REMEMBERED, elapsedSec: MEMORY_SEC, raisedSec: 2 },
+    });
+    const measurement = { inputDb: -20, balanceLevelDb: -30, dtSec: TICK_SEC, autoBalanceGainDb: 0 };
+    const kept = stepTabLoudness(state, measurement);
+    expect(kept.levelsBeforeRise).not.toBeNull();
+    expect(kept.revertToGainDb).toBeNull();
+    // 戻し終えた後 (awaitingRevert が false) は、同じ上がり方なら捨てる
+    const done = stepTabLoudness(
+      { ...state, levelsBeforeRise: { ...REMEMBERED, elapsedSec: MEMORY_SEC, raisedSec: 2, awaitingRevert: false } },
+      measurement,
+    );
+    expect(done.levelsBeforeRise).toBeNull();
   });
 
   it('levelsBeforeRiseMemorySec を過ぎても、大きな音の途中で、覚えた値の近くで鳴っていた時間の方が長ければ捨てない', () => {

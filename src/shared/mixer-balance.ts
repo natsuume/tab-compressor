@@ -333,21 +333,31 @@ export const stepTabLoudness = (
   };
 };
 
-// state の速い平均と遅い平均のどれかが、覚えた値 + config.catchUpEnterDb より大きいか (大きな音の途中か、
-// 大きな音の後に遅い平均を戻す前か)。
+// 大きな音の途中か、大きな音の後に遅い平均を戻す前かを返す。次のどちらかなら true。
+// - state の速い平均と遅い平均のどれかが、覚えた値 + config.catchUpEnterDb より大きい
+// - 覚えた値の awaitingRevert が true (まだ戻していない) で、2 つの遅い平均のどちらかが、覚えた値 +
+//   config.catchUpExitDb より大きい (revertToLevelsBeforeRise が戻す対象にする上がり方)
+// 後者を含めるのは、遅い平均が 5 dB 未満しか上がらなかった短い大きな音が覚えておく秒数の終わり近くに来たときに、
+// 戻す前に覚えた値を捨てないため。
 const isRaisedAboveLevelsBeforeRise = (
   state: TabLoudnessState,
   before: LevelsBeforeRise,
   config: MixerConfig,
 ): boolean => {
-  const exceeds = (valueDb: number | null, beforeDb: number): boolean =>
-    valueDb !== null && valueDb > beforeDb + config.catchUpEnterDb;
-  return (
-    exceeds(state.fastLoudnessDb, before.loudnessDb)
-    || exceeds(state.loudnessDb, before.loudnessDb)
-    || exceeds(state.fastInputLoudnessDb, before.inputLoudnessDb)
-    || exceeds(state.inputLoudnessDb, before.inputLoudnessDb)
-  );
+  const exceeds = (valueDb: number | null, beforeDb: number, marginDb: number): boolean =>
+    valueDb !== null && valueDb > beforeDb + marginDb;
+  const enterDb = config.catchUpEnterDb;
+  const loud =
+    exceeds(state.fastLoudnessDb, before.loudnessDb, enterDb)
+    || exceeds(state.loudnessDb, before.loudnessDb, enterDb)
+    || exceeds(state.fastInputLoudnessDb, before.inputLoudnessDb, enterDb)
+    || exceeds(state.inputLoudnessDb, before.inputLoudnessDb, enterDb);
+  const exitDb = config.catchUpExitDb;
+  const awaitingRevert =
+    before.awaitingRevert
+    && (exceeds(state.loudnessDb, before.loudnessDb, exitDb)
+      || exceeds(state.inputLoudnessDb, before.inputLoudnessDb, exitDb));
+  return loud || awaitingRevert;
 };
 
 // ageLevelsBeforeRise の結果。
