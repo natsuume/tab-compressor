@@ -96,6 +96,7 @@ export const runMixerTick = (
       balanceLevelDb,
       dtSec,
       silenceDtSec,
+      autoBalanceGainDb: entry.autoBalanceGainDb,
     });
     const sounding = isTabSounding(entry.loudnessState);
     // このブロックで音量を計測したか (ゲート以上で、バランス基準の音量を計測でき、計測済みのタブ)。
@@ -117,6 +118,7 @@ export const runMixerTick = (
         targetLevelDb,
         dtSec,
         riseHeld: entry.riseHoldSec > 0,
+        revertToGainDb: entry.loudnessState.revertToGainDb,
       })
       : 0;
     const mixerGainDb = computeMixerGainDb(
