@@ -49,7 +49,7 @@ const tick = (): void => {
     );
     mixerInputs.push({ entry, levels, autoMakeupDb });
   }
-  const mixerResults = runMixerTick(mixerInputs, dtSec, silenceDtSec, elapsedSec);
+  const mixerResults = runMixerTick(mixerInputs, dtSec, silenceDtSec, nowMs);
 
   const samples: MeterSample[] = mixerInputs.map(({ entry, levels, autoMakeupDb }) => {
     const mixer = mixerResults.get(entry.tabId) ?? NO_MIXER_RESULT;

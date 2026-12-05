@@ -65,13 +65,14 @@ const BYPASS_RESULT: MixerTickResult = { mixerAutoDb: null, mixerGainDb: null, f
 // 自動補正を 0 dB に保つ。OFF の間も補正を進めておくと、ON にした時点で溜まった正の補正が
 // 上げる向きの速さの上限を経ずに掛かるため。
 // dtSec は平均の更新と補正の上げる速さに使う経過秒、silenceDtSec は無音が続いた時間を数えるための
-// 経過秒 (処理ループが dtSec より大きい上限で抑えた実際の経過秒)、elapsedSec は完全な無音の秒数を
-// 数えるための、上限を設けない実際の経過秒 (stepTabActivity のコメントを参照)。
+// 経過秒 (処理ループが dtSec より大きい上限で抑えた実際の経過秒)、nowMs は tick の時刻
+// (performance.now() のミリ秒)。完全な無音の秒数には、タブごとに前回進めた時刻から nowMs までの
+// 経過秒を上限を設けずに足す (stepTabActivity のコメントを参照)。
 export const runMixerTick = (
   inputs: readonly MixerTickInput[],
   dtSec: number,
   silenceDtSec: number,
-  elapsedSec: number,
+  nowMs: number,
 ): Map<number, MixerTickResult> => {
   const { autoBalance, targetLevelDb } = mixerSettings;
   const enabledInputs = inputs.filter(({ entry }) => entry.graph.enabled);
@@ -79,8 +80,10 @@ export const runMixerTick = (
   const results = new Map<number, MixerTickResult>();
   for (const { entry, levels, autoMakeupDb } of enabledInputs) {
     const inputDb = meanSquareToDb(levels.inputMeanSquare);
-    const activity = stepTabActivity(entry.fullSilenceSec, inputDb, elapsedSec);
+    const activityDtSec = Math.max(0, (nowMs - entry.fullSilenceUpdatedAtMs) / 1000);
+    const activity = stepTabActivity(entry.fullSilenceSec, inputDb, activityDtSec);
     entry.fullSilenceSec = activity.fullSilenceSec;
+    entry.fullSilenceUpdatedAtMs = nowMs;
     if (activity.becameInactive) {
       entry.loudnessState = INITIAL_TAB_LOUDNESS_STATE;
     }

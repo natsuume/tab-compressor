@@ -26,6 +26,9 @@ export type RegistryEntry = {
   // 完全な無音が続いた秒数 (shared/mixer-activity.ts)。コンプレッサーを ON にした時点から数える。
   // 処理ループが stepTabActivity で毎 tick 進める
   fullSilenceSec: number;
+  // fullSilenceSec を最後に進めた、または 0 に戻した時刻 (performance.now() のミリ秒)。処理ループは
+  // この時刻からの経過秒を足す。ON にした直後の tick で、ON にする前の時間まで無音として数えないため
+  fullSilenceUpdatedAtMs: number;
 };
 
 let audioContext: AudioContext | null = null;
@@ -98,6 +101,7 @@ export const setStreamForTab = async (
     loudnessState: INITIAL_TAB_LOUDNESS_STATE,
     autoBalanceGainDb: 0,
     fullSilenceSec: 0,
+    fullSilenceUpdatedAtMs: performance.now(),
   });
   watchStreamLifecycle(tabId, graph);
 };
@@ -130,6 +134,7 @@ export const setTabEnabled = (
     entry.loudnessState = INITIAL_TAB_LOUDNESS_STATE;
     entry.autoBalanceGainDb = 0;
     entry.fullSilenceSec = 0;
+    entry.fullSilenceUpdatedAtMs = performance.now();
   }
   entry.params = params;
   setGraphEnabled(entry.graph, enabled, params, getAudioContext().currentTime);

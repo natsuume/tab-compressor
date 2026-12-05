@@ -6,8 +6,9 @@ import type { MeterValues } from './useMeterStream';
 const EMPTY_TAB_METERS: ReadonlyMap<number, MeterValues> = new Map();
 
 // 最初のメーター値を待つ時間の上限 (ミリ秒)。Offscreen が計測しているタブが無いと配信が届かないため、
-// この時間を過ぎたら、届いていなくても isReady を true にする。
-const FIRST_BATCH_TIMEOUT_MS = 1000;
+// この時間を過ぎたら、届いていなくても isReady を true にする。全タブが無音の間は Offscreen のタイマーが
+// 1 秒に 1 回程度に間引かれることがあるので、最初の配信がそれだけ遅れても間に合う長さにする。
+const FIRST_BATCH_TIMEOUT_MS = 3000;
 
 export type UseTabMetersResult = {
   // tabId → 最新のメーター値。計測していないタブは含まない
