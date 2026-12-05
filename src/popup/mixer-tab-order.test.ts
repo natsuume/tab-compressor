@@ -23,22 +23,22 @@ describe('arrangeMixerTabs', () => {
     const result = arrangeMixerTabs(
       tabsOf(1, 2, 3, 4),
       null,
-      silenceOf([[1, 40], [2, 0], [3, 10], [4, 25]]),
+      silenceOf([[1, 40], [2, 0], [3, 12], [4, 25]]),
     );
     expect(visibleIdsOf(result)).toEqual([2, 3, 4, 1]);
   });
 
-  it('完全な無音の秒数が 3 秒未満のタブは同順とみなし、tabId の昇順に並べる', () => {
+  it('完全な無音の秒数が 10 秒未満のタブは同順とみなし、tabId の昇順に並べる', () => {
     const result = arrangeMixerTabs(
       tabsOf(1, 2, 3, 4),
       null,
-      silenceOf([[1, 2.9], [2, 0], [3, 3], [4, 1]]),
+      silenceOf([[1, 9.9], [2, 0], [3, 10], [4, 1]]),
     );
     expect(visibleIdsOf(result)).toEqual([1, 2, 4, 3]);
   });
 
   it('完全な無音の秒数が同じタブは tabId の昇順に並べる', () => {
-    const result = arrangeMixerTabs(tabsOf(5, 2), null, silenceOf([[5, 12], [2, 12]]));
+    const result = arrangeMixerTabs(tabsOf(5, 2), null, silenceOf([[5, 15], [2, 15]]));
     expect(visibleIdsOf(result)).toEqual([2, 5]);
   });
 

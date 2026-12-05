@@ -13,6 +13,7 @@ const EMPTY_METERS: MeterValues = {
   autoMakeupDb: null,
   mixerAutoDb: null,
   mixerGainDb: null,
+  fullSilenceSec: null,
 };
 
 export const useMeterStream = (tabId: number | null): MeterValues => {
@@ -37,6 +38,7 @@ export const useMeterStream = (tabId: number | null): MeterValues => {
         autoMakeupDb: sample.autoMakeupDb,
         mixerAutoDb: sample.mixerAutoDb,
         mixerGainDb: sample.mixerGainDb,
+        fullSilenceSec: sample.fullSilenceSec,
       };
     };
 

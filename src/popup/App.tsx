@@ -22,7 +22,7 @@ import { AutoEnableSettingsPanel } from './components/AutoEnableSettingsPanel';
 import { MixerPanel } from './components/MixerPanel';
 
 export const App = () => {
-  const tabId = useCurrentTabId();
+  const { tabId, isResolved: isTabIdResolved } = useCurrentTabId();
   const { state, isReady, enable, disable, applyAutoEnable, setState } = useTabState(tabId);
   const meters = useMeterStream(tabId);
   const userPresets = useUserPresets();
@@ -38,7 +38,7 @@ export const App = () => {
     update: updateMixerSettings,
   } = useMixerSettings();
   const { status: mixerStatus, tabs: mixerTabs, setOffset: setMixerOffset } = useMixerTabs();
-  const tabMeters = useTabMeters();
+  const { meters: tabMeters, isReady: isTabMetersReady } = useTabMeters();
   useMonitorTab(tabId, state.params);
 
   const handleToggle = useCallback(() => {
@@ -187,6 +187,7 @@ export const App = () => {
           tabs={mixerTabs}
           currentTabId={tabId}
           meters={tabMeters}
+          isRowOrderReady={isTabIdResolved && isTabMetersReady}
           settings={mixerSettings}
           isSettingsReady={isMixerSettingsReady}
           isSettingsSaveReflected={isMixerSettingsSaveReflected}

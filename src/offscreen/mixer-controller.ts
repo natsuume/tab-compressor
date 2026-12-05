@@ -5,9 +5,11 @@ import {
   MIXER_SILENT_APPLY_SMOOTHING_SEC,
 } from '@/shared/constants';
 import { meanSquareToDb } from '@/shared/level-math';
+import { stepTabActivity } from '@/shared/mixer-activity';
 import {
   computeMixerGainDb,
   estimateBalanceLevelDb,
+  INITIAL_TAB_LOUDNESS_STATE,
   isTabSounding,
   stepAutoBalanceGain,
   stepTabLoudness,
@@ -42,11 +44,16 @@ export type MixerTickResult = {
   mixerAutoDb: number | null;
   // mixerGain に掛けている合計 (dB)。bypass 中は null
   mixerGainDb: number | null;
+  // 完全な無音が続いた秒数。bypass 中は null
+  fullSilenceSec: number | null;
 };
 
-const BYPASS_RESULT: MixerTickResult = { mixerAutoDb: null, mixerGainDb: null };
+const BYPASS_RESULT: MixerTickResult = { mixerAutoDb: null, mixerGainDb: null, fullSilenceSec: null };
 
 // 1 tick 分の計測値で全タブのミキサーを更新して GainNode に反映し、tabId ごとの表示用の値を返す。
+// 0. コンプレッサー ON の各タブで、完全な無音の秒数を進める (stepTabActivity)。完全な無音が 1 分続いて
+//    休止中になった tick で、音量の計測状態を初期化し、音が戻ったら計測し直す。自動補正は初期化せず、
+//    下げていた補正は計測し直した音量で決め直すまで残す (未計測のタブでは、2 が正の補正だけを 0 dB に戻す)
 // 1. コンプレッサー ON の各タブで、揃える音量 (バランス基準の音量) の平均を更新する
 // 2. 自動追従 ON なら、各タブの自動補正を目標の音量に向けて 1 tick 分進める (stepAutoBalanceGain)。
 //    補正はタブごとに独立して決まり、他のタブの音量には依らない
@@ -69,13 +76,19 @@ export const runMixerTick = (
 
   const results = new Map<number, MixerTickResult>();
   for (const { entry, levels, autoMakeupDb } of enabledInputs) {
+    const inputDb = meanSquareToDb(levels.inputMeanSquare);
+    const activity = stepTabActivity(entry.fullSilenceSec, inputDb, silenceDtSec);
+    entry.fullSilenceSec = activity.fullSilenceSec;
+    if (activity.becameInactive) {
+      entry.loudnessState = INITIAL_TAB_LOUDNESS_STATE;
+    }
     const balanceLevelDb = estimateBalanceLevelDb({
       compressedMeanSquare: levels.compressedMeanSquare,
       staticCompensationDb: estimateAutoMakeupCompensationDb(entry.params),
       autoMakeupDb,
     });
     entry.loudnessState = stepTabLoudness(entry.loudnessState, {
-      inputDb: meanSquareToDb(levels.inputMeanSquare),
+      inputDb,
       balanceLevelDb,
       dtSec,
       silenceDtSec,
@@ -113,6 +126,7 @@ export const runMixerTick = (
     results.set(entry.tabId, {
       mixerAutoDb: autoBalance ? entry.autoBalanceGainDb : null,
       mixerGainDb,
+      fullSilenceSec: entry.fullSilenceSec,
     });
   }
 

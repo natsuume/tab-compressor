@@ -17,7 +17,7 @@ const MAX_TICK_DT_SEC = 0.5;
 // (ミキサーの無音の保持時間 3 秒を超えるには、静かなブロックが 3 回以上続く必要がある)。
 const MAX_TICK_SILENCE_DT_SEC = 1.5;
 
-const NO_MIXER_RESULT: MixerTickResult = { mixerAutoDb: null, mixerGainDb: null };
+const NO_MIXER_RESULT: MixerTickResult = { mixerAutoDb: null, mixerGainDb: null, fullSilenceSec: null };
 
 let timerId: number | null = null;
 let lastTickMs: number | null = null;
@@ -63,6 +63,7 @@ const tick = (): void => {
       autoMakeupDb,
       mixerAutoDb: mixer.mixerAutoDb,
       mixerGainDb: mixer.mixerGainDb,
+      fullSilenceSec: mixer.fullSilenceSec,
     };
   });
   if (samples.length > 0) {

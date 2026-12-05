@@ -23,6 +23,9 @@ export type RegistryEntry = {
   loudnessState: TabLoudnessState;
   // mixerGain に掛けているミキサーの自動補正 (dB)。処理ループが stepAutoBalanceGain で毎 tick 進める
   autoBalanceGainDb: number;
+  // 完全な無音が続いた秒数 (shared/mixer-activity.ts)。コンプレッサーを ON にした時点から数える。
+  // 処理ループが stepTabActivity で毎 tick 進める
+  fullSilenceSec: number;
 };
 
 let audioContext: AudioContext | null = null;
@@ -94,6 +97,7 @@ export const setStreamForTab = async (
     mixerOffsetDb,
     loudnessState: INITIAL_TAB_LOUDNESS_STATE,
     autoBalanceGainDb: 0,
+    fullSilenceSec: 0,
   });
   watchStreamLifecycle(tabId, graph);
 };
@@ -119,11 +123,13 @@ export const setTabEnabled = (
   const entry = entries.get(tabId);
   if (entry === undefined) return false;
   // コンプレッサーの ON / OFF を切り替えたときは、自動 Makeup とミキサーを初期状態から始め直す。
+  // 完全な無音の秒数も 0 に戻し、ON にした時点から数える。
   // setGraphEnabled が graph.enabled を書き換えるため、その前に判定する。
   if (entry.graph.enabled !== enabled) {
     entry.autoMakeupState = INITIAL_AUTO_MAKEUP_STATE;
     entry.loudnessState = INITIAL_TAB_LOUDNESS_STATE;
     entry.autoBalanceGainDb = 0;
+    entry.fullSilenceSec = 0;
   }
   entry.params = params;
   setGraphEnabled(entry.graph, enabled, params, getAudioContext().currentTime);

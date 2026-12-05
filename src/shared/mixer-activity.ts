@@ -22,14 +22,14 @@ export type MixerActivityConfig = {
 export const MIXER_ACTIVITY_CONFIG: MixerActivityConfig = {
   fullSilenceDb: -80,
   inactiveAfterSec: 60,
-  recentSoundSec: 3,
+  recentSoundSec: 10,
 };
 
 // 完全な無音の秒数が config.inactiveAfterSec 以上なら休止中 (true)。
 export const isMixerTabInactive = (
-  _fullSilenceSec: number,
-  _config: MixerActivityConfig = MIXER_ACTIVITY_CONFIG,
-): boolean => false;
+  fullSilenceSec: number,
+  config: MixerActivityConfig = MIXER_ACTIVITY_CONFIG,
+): boolean => fullSilenceSec >= config.inactiveAfterSec;
 
 export type TabActivityStep = {
   // 更新後の完全な無音の秒数
@@ -42,8 +42,15 @@ export type TabActivityStep = {
 // inputDb が config.fullSilenceDb 未満なら fullSilenceSec に dtSec を足し、そうでなければ 0 に戻す。
 // dtSec には、処理ループが無音の経過秒として渡す値 (silenceDtSec) を使う。
 export const stepTabActivity = (
-  _fullSilenceSec: number,
-  _inputDb: number,
-  _dtSec: number,
-  _config: MixerActivityConfig = MIXER_ACTIVITY_CONFIG,
-): TabActivityStep => ({ fullSilenceSec: 0, becameInactive: false });
+  fullSilenceSec: number,
+  inputDb: number,
+  dtSec: number,
+  config: MixerActivityConfig = MIXER_ACTIVITY_CONFIG,
+): TabActivityStep => {
+  const nextFullSilenceSec = inputDb < config.fullSilenceDb ? fullSilenceSec + dtSec : 0;
+  return {
+    fullSilenceSec: nextFullSilenceSec,
+    becameInactive:
+      !isMixerTabInactive(fullSilenceSec, config) && isMixerTabInactive(nextFullSilenceSec, config),
+  };
+};

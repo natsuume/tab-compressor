@@ -12,6 +12,9 @@ export type MeterSample = {
   mixerAutoDb: number | null;
   // mixerGain に掛けている合計 (自動補正 + 手動オフセット、dB)。bypass 中は null
   mixerGainDb: number | null;
+  // ミキサーが数えている完全な無音 (入力の RMS が -80 dBFS 未満) の秒数。ミキサーの一覧に表示するかと
+  // 並び順に使う (shared/mixer-activity.ts)。bypass 中は null
+  fullSilenceSec: number | null;
 };
 
 // 1 回の配信で送る、計測中の全タブ分のメーター値。
