@@ -76,3 +76,12 @@ export const startProcessingLoop = (): void => {
   if (timerId !== null) return;
   timerId = self.setInterval(tick, METER_INTERVAL_MS);
 };
+
+// 処理ループが動いていれば、次のタイマーを待たずに 1 tick 分の処理を行い、メーター値を配信する。
+// popup を開いたときに SW から届くメッセージ (SET_ENABLED / SET_STREAM) を処理した後に呼ぶ。全タブが無音の間は
+// タイマーが大きく間引かれることがあるが、メッセージの処理は間引かれないので、popup が最初のメーター値を
+// すぐ受け取れる (受け取るまでミキサーの一覧は読み込み中の表示になる)。
+export const runProcessingTickNow = (): void => {
+  if (timerId === null) return;
+  tick();
+};

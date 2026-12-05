@@ -7,7 +7,8 @@ const EMPTY_TAB_METERS: ReadonlyMap<number, MeterValues> = new Map();
 
 // 最初のメーター値を待つ時間の上限 (ミリ秒)。Offscreen が計測しているタブが無いと配信が届かないため、
 // この時間を過ぎたら、届いていなくても isReady を true にする。全タブが無音の間は Offscreen のタイマーが
-// 1 秒に 1 回程度に間引かれることがあるので、最初の配信がそれだけ遅れても間に合う長さにする。
+// 1 秒に 1 回程度に間引かれることがあるので、最初の配信がそれだけ遅れても間に合う長さにする
+// (popup を開いたときは、Offscreen が SW からのメッセージを処理した直後にも配信する)。
 const FIRST_BATCH_TIMEOUT_MS = 3000;
 
 export type UseTabMetersResult = {
@@ -49,7 +50,11 @@ export const useTabMeters = (): UseTabMetersResult => {
     };
     rafId = requestAnimationFrame(tick);
 
-    const timeoutId = setTimeout(() => setIsReady(true), FIRST_BATCH_TIMEOUT_MS);
+    // 上限を過ぎたときも、受信済みの最新値を同じ更新で meters に入れ、古い meters で一覧を描かないようにする。
+    const timeoutId = setTimeout(() => {
+      setMeters(latestRef.current);
+      setIsReady(true);
+    }, FIRST_BATCH_TIMEOUT_MS);
 
     return () => {
       channel.removeEventListener('message', onMessage);
