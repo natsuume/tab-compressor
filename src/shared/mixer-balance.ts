@@ -115,7 +115,7 @@ export type LevelsBeforeRise = {
   autoBalanceGainDb: number;
   // 覚えてからの経過秒
   elapsedSec: number;
-  // 覚えてから、音量が覚えた値より大きかった秒数 (isRaisedAboveLevelsBeforeRise)
+  // 覚えてから、音量が覚えた値より大きかった秒数 (assessRaiseAboveLevelsBeforeRise の loud の間)
   raisedSec: number;
   // 大きくなる向きの追従モードに入ってから、まだ戻していないか。戻したら false にし、次に大きくなる向きの
   // 追従モードに入ったら true に戻す
@@ -333,17 +333,20 @@ export const stepTabLoudness = (
   };
 };
 
-// 大きな音の途中か、大きな音の後に遅い平均を戻す前かを返す。次のどちらかなら true。
-// - state の速い平均と遅い平均のどれかが、覚えた値 + config.catchUpEnterDb より大きい
-// - 覚えた値の awaitingRevert が true (まだ戻していない) で、2 つの遅い平均のどちらかが、覚えた値 +
-//   config.catchUpExitDb より大きい (revertToLevelsBeforeRise が戻す対象にする上がり方)
-// 後者を含めるのは、遅い平均が 5 dB 未満しか上がらなかった短い大きな音が覚えておく秒数の終わり近くに来たときに、
-// 戻す前に覚えた値を捨てないため。
-const isRaisedAboveLevelsBeforeRise = (
+// 大きな音の途中か、大きな音の後に遅い平均を戻す前かを返す。
+// - loud: state の速い平均と遅い平均のどれかが、覚えた値 + config.catchUpEnterDb より大きい (大きな音の途中か、
+//   大きな音で上がった遅い平均を戻す前)
+// - raised: loud か、覚えた値の awaitingRevert が true (まだ戻していない) で、2 つの遅い平均のどちらかが、
+//   覚えた値 + config.catchUpExitDb より大きい (revertToLevelsBeforeRise が戻す対象にする上がり方)
+// ageLevelsBeforeRise は、大きい音量で鳴っていた秒数 (raisedSec) を loud の間だけ数え、覚えておく秒数を過ぎた後に
+// 残すかを raised で決める。raised に小さな上がりを含めるのは、遅い平均が 5 dB 未満しか上がらなかった短い大きな音が
+// 覚えておく秒数の終わり近くに来たときに、戻す前に覚えた値を捨てないため。raisedSec に含めないのは、戻す前に
+// 遅い平均が少しだけ高いまま留まった時間を、大きい音量で鳴っていた時間として数えないため。
+const assessRaiseAboveLevelsBeforeRise = (
   state: TabLoudnessState,
   before: LevelsBeforeRise,
   config: MixerConfig,
-): boolean => {
+): { loud: boolean; raised: boolean } => {
   const exceeds = (valueDb: number | null, beforeDb: number, marginDb: number): boolean =>
     valueDb !== null && valueDb > beforeDb + marginDb;
   const enterDb = config.catchUpEnterDb;
@@ -357,7 +360,7 @@ const isRaisedAboveLevelsBeforeRise = (
     before.awaitingRevert
     && (exceeds(state.loudnessDb, before.loudnessDb, exitDb)
       || exceeds(state.inputLoudnessDb, before.inputLoudnessDb, exitDb));
-  return loud || awaitingRevert;
+  return { loud, raised: loud || awaitingRevert };
 };
 
 // ageLevelsBeforeRise の結果。
@@ -370,10 +373,10 @@ type AgedLevelsBeforeRise = {
 };
 
 // state の覚えた値 (levelsBeforeRise) の経過秒を silenceDtSec だけ進めた値を返す。覚えていなければ null のまま。
-// 更新前の state が isRaisedAboveLevelsBeforeRise なら、raisedSec にも silenceDtSec を足す。
+// 更新前の state が assessRaiseAboveLevelsBeforeRise の loud なら、raisedSec にも silenceDtSec を足す。
 // 足した後の経過秒が config.levelsBeforeRiseMemorySec を超えたら、次の両方を満たす間だけ残し、それ以外は
 // 捨てて null を返す。
-// - 更新前の state が isRaisedAboveLevelsBeforeRise (大きな音の途中か、戻す前)
+// - 更新前の state が assessRaiseAboveLevelsBeforeRise の raised (大きな音の途中か、戻す前)
 // - raisedSec が経過秒の半分以下 (覚えた音量の近くで鳴っていた時間の方が長い)
 // 悲鳴が 10 秒前後の間隔で続くときに、2 回目の悲鳴の途中で捨てて戻せなくならないようにするため。
 // 大きい音量で鳴っていた時間の方が長いとき (大きい音源が短い間だけ元の音量に戻ることを繰り返すときなど) は、
@@ -390,9 +393,9 @@ const ageLevelsBeforeRise = (
 ): AgedLevelsBeforeRise => {
   const before = state.levelsBeforeRise;
   if (before === null) return { levelsBeforeRise: null, discardedAsLouder: false };
-  const raised = isRaisedAboveLevelsBeforeRise(state, before, config);
+  const { loud, raised } = assessRaiseAboveLevelsBeforeRise(state, before, config);
   const elapsedSec = before.elapsedSec + silenceDtSec;
-  const raisedSec = before.raisedSec + (raised ? silenceDtSec : 0);
+  const raisedSec = before.raisedSec + (loud ? silenceDtSec : 0);
   const louderLonger = raisedSec > elapsedSec / 2;
   if (elapsedSec > config.levelsBeforeRiseMemorySec && (!raised || louderLonger)) {
     const slowNearBefore =

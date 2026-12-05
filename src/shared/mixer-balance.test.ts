@@ -590,11 +590,10 @@ describe('stepTabLoudness: 大きくなる向きの追従モードに入る直�
       autoBalanceGainDb: 6,
     });
     expect(next.catchUpDirection).toBe('rising');
-    // まだ戻していない間は、遅い平均が覚えた値より 0.5 dB を超えて大きいので raisedSec も進む
+    // 遅い平均は覚えた値より 2 dB 大きいだけなので、raisedSec は進めない
     expect(next.levelsBeforeRise).toEqual({
       ...REMEMBERED,
       elapsedSec: REMEMBERED.elapsedSec + MIXER_CONFIG.fastLoudnessTimeConstantSec,
-      raisedSec: REMEMBERED.raisedSec + MIXER_CONFIG.fastLoudnessTimeConstantSec,
     });
   });
 
@@ -732,6 +731,8 @@ describe('stepTabLoudness: 大きくなる向きの追従モードに入る直�
     const kept = stepTabLoudness(state, measurement);
     expect(kept.levelsBeforeRise).not.toBeNull();
     expect(kept.revertToGainDb).toBeNull();
+    // 5 dB 未満の上がりは、大きい音量で鳴っていた秒数 (raisedSec) には数えない
+    expect(kept.levelsBeforeRise?.raisedSec).toBe(2);
     // 戻し終えた後 (awaitingRevert が false) は、同じ上がり方なら捨てる
     const done = stepTabLoudness(
       { ...state, levelsBeforeRise: { ...REMEMBERED, elapsedSec: MEMORY_SEC, raisedSec: 2, awaitingRevert: false } },
