@@ -157,3 +157,14 @@ export const runMixerTick = (
   }
   return results;
 };
+
+// ミキサーの状態を進めずに、tabId ごとの表示用の値を返す (runMixerTick の戻り値と同じ形)。
+export const peekMixerResult = (entry: RegistryEntry): MixerTickResult => {
+  if (!entry.graph.enabled) return BYPASS_RESULT;
+  const { autoBalance } = mixerSettings;
+  return {
+    mixerAutoDb: autoBalance ? entry.autoBalanceGainDb : null,
+    mixerGainDb: computeMixerGainDb(entry.autoBalanceGainDb, entry.mixerOffsetDb, autoBalance),
+    fullSilenceSec: entry.fullSilenceSec,
+  };
+};

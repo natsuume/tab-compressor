@@ -29,3 +29,8 @@ export const runAutoMakeupTick = (
   setAutoMakeupGainDb(entry.graph, next.gainDb, now);
   return next.gainDb;
 };
+
+// 自動 Makeup の状態を進めずに、表示用の自動ゲイン (dB) を返す。runAutoMakeupTick と同じく、
+// コンプレッサー OFF または autoMakeup OFF のときは null。
+export const peekAutoMakeupDb = (entry: RegistryEntry): number | null =>
+  entry.graph.enabled && entry.params.autoMakeup ? entry.autoMakeupState.gainDb : null;
