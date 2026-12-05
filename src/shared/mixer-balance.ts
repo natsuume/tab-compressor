@@ -40,7 +40,8 @@ import { clampDb, meanSquareToDb } from './level-math';
 // 悲鳴などの短い大きな音が終わり、音量が覚えた値の近くまで戻ったら、遅い平均と自動補正を覚えた値に戻す。
 // 戻さないと、大きな音に合わせて上げた遅い平均が小さくなる向きの保留 (20 秒) で据え置かれ、自動補正も
 // 上げる向きの速さの上限でしか戻らないため、大きな音の後に 30 秒ほど小さく鳴り続ける。
-// 覚えた値は、覚えてから levelsBeforeRiseMemorySec (10 秒) で捨て、それまでは覚え直さない。
+// 覚えた値は、覚えてから levelsBeforeRiseMemorySec (10 秒) で捨てる。それまでは新しく覚えず、戻し終えた後に
+// 再び大きくなったときは、10 秒の数え方は続けたまま、その直前の値で覚え直す。
 // 大きい音源が短い間隔で元の音量に戻ることを繰り返す場合に、戻すたびに補正を上げ下げし続けないため。
 // ただし 10 秒を過ぎた時点で大きな音の途中なら、覚えた音量の近くで鳴っていた時間の方が長い間は残す。
 // 悲鳴が 10 秒前後の間隔で続くときに、2 回目の悲鳴の途中で捨てて戻せなくならないようにするため。
@@ -453,7 +454,11 @@ const revertToLevelsBeforeRise = (
 
 // stepTabLoudness の手順 4-d。この tick で大きくなる向きの追従モードに入った (state は追従モードが rising でなく、
 // catchUpDirection が rising) ときに、state.nextRiseIsReturn が false で state.louderReturnSec が 0 なら、次の値を返す。
-// - 覚えている値があれば、値は書き換えずに awaitingRevert を true にした値
+// - 覚えている値があり、awaitingRevert が true (まだ戻していない) なら、覚えている値をそのまま
+// - 覚えている値があり、awaitingRevert が false (戻し終えた後) なら、経過秒と raisedSec は保ったまま、state の
+//   2 つの遅い平均と autoBalanceGainDb で覚え直し、awaitingRevert を true にした値。戻した後に音量や補正が
+//   動いていても、次の大きな音の後はその直前の値に戻すため。まだ戻していない間に書き換えないのは、大きな音で
+//   上がったままの遅い平均を覚えないため
 // - 覚えている値が無ければ、state の 2 つの遅い平均と autoBalanceGainDb を経過秒 0 として覚えた値
 // それ以外は state.levelsBeforeRise をそのまま返す。
 const rememberLevelsBeforeRise = (
@@ -471,7 +476,16 @@ const rememberLevelsBeforeRise = (
   ) {
     return state.levelsBeforeRise;
   }
-  if (state.levelsBeforeRise !== null) return { ...state.levelsBeforeRise, awaitingRevert: true };
+  if (state.levelsBeforeRise !== null) {
+    if (state.levelsBeforeRise.awaitingRevert) return state.levelsBeforeRise;
+    return {
+      ...state.levelsBeforeRise,
+      loudnessDb: state.loudnessDb,
+      inputLoudnessDb: state.inputLoudnessDb,
+      autoBalanceGainDb,
+      awaitingRevert: true,
+    };
+  }
   return {
     loudnessDb: state.loudnessDb,
     inputLoudnessDb: state.inputLoudnessDb,

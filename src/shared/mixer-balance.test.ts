@@ -582,8 +582,8 @@ describe('stepTabLoudness: 大きくなる向きの追従モードに入る直�
     expect(next.levelsBeforeRise).toBeNull();
   });
 
-  it('覚えている間に大きくなる向きの追従モードに入っても、覚えた値を書き換えず、awaitingRevert を true に戻す', () => {
-    const next = stepTabLoudness(settledState(-30, { levelsBeforeRise: { ...REMEMBERED, awaitingRevert: false } }), {
+  it('まだ戻していない値を覚えている間に大きくなる向きの追従モードに入っても、覚えた値を書き換えない', () => {
+    const next = stepTabLoudness(settledState(-30, { levelsBeforeRise: REMEMBERED }), {
       inputDb: -20,
       balanceLevelDb: -20,
       dtSec: MIXER_CONFIG.fastLoudnessTimeConstantSec,
@@ -593,6 +593,24 @@ describe('stepTabLoudness: 大きくなる向きの追従モードに入る直�
     expect(next.levelsBeforeRise).toEqual({
       ...REMEMBERED,
       elapsedSec: REMEMBERED.elapsedSec + MIXER_CONFIG.fastLoudnessTimeConstantSec,
+    });
+  });
+
+  it('戻し終えた後に大きくなる向きの追従モードに入ったら、経過秒は保ったまま、その直前の 2 つの遅い平均と補正で覚え直す', () => {
+    const next = stepTabLoudness(settledState(-30, { levelsBeforeRise: { ...REMEMBERED, awaitingRevert: false } }), {
+      inputDb: -20,
+      balanceLevelDb: -20,
+      dtSec: MIXER_CONFIG.fastLoudnessTimeConstantSec,
+      autoBalanceGainDb: 6,
+    });
+    expect(next.catchUpDirection).toBe('rising');
+    expect(next.levelsBeforeRise).toEqual({
+      loudnessDb: -30,
+      inputLoudnessDb: INPUT_DB,
+      autoBalanceGainDb: 6,
+      elapsedSec: REMEMBERED.elapsedSec + MIXER_CONFIG.fastLoudnessTimeConstantSec,
+      raisedSec: REMEMBERED.raisedSec,
+      awaitingRevert: true,
     });
   });
 
