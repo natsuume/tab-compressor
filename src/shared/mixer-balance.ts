@@ -364,8 +364,8 @@ const isRaisedAboveLevelsBeforeRise = (
 type AgedLevelsBeforeRise = {
   // 経過秒を進めた覚えた値。捨てたら null
   levelsBeforeRise: LevelsBeforeRise | null;
-  // 遅い平均が覚えた値の近くにある (戻した後にまだ上がっていない) のに、大きい音量で鳴っていた時間の方が
-  // 長いまま捨てたか。大きい音源が短い間だけ元の音量に戻ることを繰り返していたことを表す
+  // 戻し終えて、遅い平均が覚えた値の近くにある (戻した後にまだ上がっていない) のに、大きい音量で鳴っていた
+  // 時間の方が長いまま捨てたか。大きい音源が短い間だけ元の音量に戻ることを繰り返していたことを表す
   discardedAsLouder: boolean;
 };
 
@@ -377,9 +377,9 @@ type AgedLevelsBeforeRise = {
 // - raisedSec が経過秒の半分以下 (覚えた音量の近くで鳴っていた時間の方が長い)
 // 悲鳴が 10 秒前後の間隔で続くときに、2 回目の悲鳴の途中で捨てて戻せなくならないようにするため。
 // 大きい音量で鳴っていた時間の方が長いとき (大きい音源が短い間だけ元の音量に戻ることを繰り返すときなど) は、
-// 大きい音量をタブの音量として扱い、戻すたびに補正を上げ下げし続けないよう捨てる。そのとき 2 つの遅い平均が
-// どちらも覚えた値 + config.catchUpEnterDb 以下なら (戻した後にまだ上がっていなければ)、discardedAsLouder を
-// true にする。呼び出し側は、捨ててから config.levelsBeforeRiseMemorySec 以内に大きくなる向きの追従モードに入る
+// 大きい音量をタブの音量として扱い、戻すたびに補正を上げ下げし続けないよう捨てる。そのとき戻し終えていて
+// (awaitingRevert が false)、2 つの遅い平均がどちらも覚えた値 + config.catchUpEnterDb 以下なら (戻した後に
+// まだ上がっていなければ)、discardedAsLouder を true にする。呼び出し側は、捨ててから config.levelsBeforeRiseMemorySec 以内に大きくなる向きの追従モードに入る
 // 1 回を元の音量への戻りとして扱い、戻したばかりの遅い平均 (元の音量) を新しい値として覚え直さない (louderReturnSec)。
 // 期限を設けるのは、1 回だけの長めの大きな区間を戻した後に元の音量が続いたときに、ずっと後の無関係な悲鳴まで
 // 戻りとして扱わないため。
@@ -400,7 +400,10 @@ const ageLevelsBeforeRise = (
       && state.inputLoudnessDb !== null
       && state.loudnessDb <= before.loudnessDb + config.catchUpEnterDb
       && state.inputLoudnessDb <= before.inputLoudnessDb + config.catchUpEnterDb;
-    return { levelsBeforeRise: null, discardedAsLouder: louderLonger && slowNearBefore };
+    return {
+      levelsBeforeRise: null,
+      discardedAsLouder: louderLonger && slowNearBefore && !before.awaitingRevert,
+    };
   }
   return { levelsBeforeRise: { ...before, elapsedSec, raisedSec }, discardedAsLouder: false };
 };

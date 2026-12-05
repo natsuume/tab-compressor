@@ -684,6 +684,13 @@ describe('stepTabLoudness: 大きくなる向きの追従モードに入る直�
     );
     expect(screams.levelsBeforeRise).toBeNull();
     expect(screams.louderReturnSec).toBe(0);
+    // まだ戻していない覚えた値を捨てたときは true にしない
+    const notReverted = stepTabLoudness(
+      { ...reverted, levelsBeforeRise: { ...REMEMBERED, elapsedSec: MEMORY_SEC, raisedSec: 8, awaitingRevert: true } },
+      measurement,
+    );
+    expect(notReverted.levelsBeforeRise).toBeNull();
+    expect(notReverted.louderReturnSec).toBe(0);
     // 遅い平均が大きい音量に付いていった後 (大きい音が 10 秒を超えて続いた場合) は true にしない
     const louder = stepTabLoudness(
       settledState(-20, { levelsBeforeRise: { ...REMEMBERED, elapsedSec: MEMORY_SEC, raisedSec: 9 } }),
