@@ -40,7 +40,10 @@ export type TabActivityStep = {
 
 // 計測値 1 ブロック分で、完全な無音の秒数を更新する (引数は変更しない)。
 // inputDb が config.fullSilenceDb 未満なら fullSilenceSec に dtSec を足し、そうでなければ 0 に戻す。
-// dtSec には、処理ループが無音の経過秒として渡す値 (silenceDtSec) を使う。
+// dtSec には、前回の tick からの実際の経過秒を上限を設けずに渡す。全タブが無音の間は Offscreen の
+// タイマーが大きく間引かれることがあり、上限を設けると 1 分に届くまでに実際の時間より長くかかるため。
+// 上限が無いので、スリープからの復帰などで tick の間隔が大きく空いた直後に静かなブロックが来ると、
+// 空いた時間をまとめて無音と数える (休止中になって計測をやり直すだけで、音が出れば一覧に戻る)。
 export const stepTabActivity = (
   fullSilenceSec: number,
   inputDb: number,
