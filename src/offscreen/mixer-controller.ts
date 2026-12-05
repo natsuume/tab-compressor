@@ -52,19 +52,23 @@ export type MixerTickResult = {
 const BYPASS_RESULT: MixerTickResult = { mixerAutoDb: null, mixerGainDb: null, fullSilenceSec: null };
 
 // 1 ブロック分の入力の音量 (inputDb) で、タブの完全な無音の秒数を進めて記録する。休止中になったら、
-// 音量の計測状態を初期化し、上げる向きの保留を掛ける。処理ループの tick と、即時のメーター値の配信の
-// 両方から呼ぶ。どちらが先に 1 分を見つけても、休止中になったときの処理を同じように行うため。
-// 足す経過秒は、前回この秒数を進めた (または 0 に戻した) 時刻から nowMs までの秒数。
-const observeTabActivity = (entry: RegistryEntry, inputDb: number, nowMs: number): void => {
+// 音量の計測状態を初期化し、上げていた自動補正を 0 dB に戻し (下げていた補正は残す)、上げる向きの保留を掛ける。
+// 処理ループの tick と、即時のメーター値の配信の両方から呼ぶ。どちらが先に 1 分を見つけても、休止中になった
+// ときの処理を同じように行うため。上げていた補正は普段は tick が 3 秒を超える無音で 0 dB に戻すが、タイマーが
+// 止まっていてその tick が無かった場合も、再開した音に古い補正を掛けないようにする。
+// 足す経過秒は、前回この秒数を進めた (または 0 に戻した) 時刻から nowMs までの秒数。休止中になったら true を返す。
+const observeTabActivity = (entry: RegistryEntry, inputDb: number, nowMs: number): boolean => {
   const dtSec = Math.max(0, (nowMs - entry.fullSilenceUpdatedAtMs) / 1000);
   const activity = stepTabActivity(entry.fullSilenceSec, inputDb, dtSec);
   entry.fullSilenceSec = activity.fullSilenceSec;
   entry.fullSilenceUpdatedAtMs = nowMs;
   if (activity.becameInactive) {
     entry.loudnessState = INITIAL_TAB_LOUDNESS_STATE;
+    entry.autoBalanceGainDb = Math.min(entry.autoBalanceGainDb, 0);
   }
   // 休止中なら残り秒数を保留の秒数にする。計測していない扱い (measured = false) なので減らしはしない。
   entry.riseHoldSec = stepRiseHoldSec(entry.riseHoldSec, entry.fullSilenceSec, false, 0);
+  return activity.becameInactive;
 };
 
 // 1 tick 分の計測値で全タブのミキサーを更新して GainNode に反映し、tabId ごとの表示用の値を返す。
@@ -172,6 +176,8 @@ export const runMixerTick = (
 // 完全な無音の秒数だけは、levels (この時点で計測した値) と nowMs で runMixerTick と同じように進めて記録する
 // (observeTabActivity)。前回の tick の値をそのまま返すと、タイマーが間引かれている間に、もう 1 分を超えた
 // タブを表示したり、音が戻ったタブを非表示のままにしたりするため。音量の平均と自動補正は進めない。
+// ここで休止中になったときは、0 dB に戻した補正をすぐ GainNode に反映する。入力は完全に無音なので、
+// 段差が聞こえない短い時定数を使う。
 export const observeMixerForSnapshot = (
   entry: RegistryEntry,
   levels: GraphLevels,
@@ -179,10 +185,19 @@ export const observeMixerForSnapshot = (
 ): MixerTickResult => {
   if (!entry.graph.enabled) return BYPASS_RESULT;
   const { autoBalance } = mixerSettings;
-  observeTabActivity(entry, meanSquareToDb(levels.inputMeanSquare), nowMs);
+  const becameInactive = observeTabActivity(entry, meanSquareToDb(levels.inputMeanSquare), nowMs);
+  const mixerGainDb = computeMixerGainDb(entry.autoBalanceGainDb, entry.mixerOffsetDb, autoBalance);
+  if (becameInactive) {
+    setMixerGainDb(
+      entry.graph,
+      mixerGainDb,
+      entry.graph.compressor.context.currentTime,
+      MIXER_SILENT_APPLY_SMOOTHING_SEC,
+    );
+  }
   return {
     mixerAutoDb: autoBalance ? entry.autoBalanceGainDb : null,
-    mixerGainDb: computeMixerGainDb(entry.autoBalanceGainDb, entry.mixerOffsetDb, autoBalance),
+    mixerGainDb,
     fullSilenceSec: entry.fullSilenceSec,
   };
 };
