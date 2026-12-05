@@ -6,7 +6,7 @@ import { listEntries, type RegistryEntry } from './graph-registry';
 import { sampleGraphLevels, type GraphLevels } from './level-sampler';
 import { publishMeterBatch } from './meter-broadcaster';
 import {
-  peekMixerResult,
+  observeMixerForSnapshot,
   runMixerTick,
   type MixerTickInput,
   type MixerTickResult,
@@ -92,9 +92,10 @@ export const startProcessingLoop = (): void => {
   timerId = self.setInterval(tick, METER_INTERVAL_MS);
 };
 
-// 次のタイマーを待たずに、いまの計測値と各タブの状態からメーター値を作って配信する。自動 Makeup と
-// ミキサーの状態は進めない。前回の tick からの経過秒で状態を進めると、ON にした直後のタブで、新しい音が
-// 流れる前に計測の準備時間 (warmup) を越えてしまうため。
+// 次のタイマーを待たずに、いまの計測値と各タブの状態からメーター値を作って配信する。自動 Makeup と、
+// ミキサーの音量の平均・自動補正は進めない。前回の tick からの経過秒で進めると、ON にした直後のタブで、
+// 新しい音が流れる前に計測の準備時間 (warmup) を越えてしまうため。完全な無音の秒数だけは、tick と同じく
+// 進めて記録する (observeMixerForSnapshot)。
 // popup からの配信の要求を受けたときと、popup を開いたときに SW から届くメッセージ (SET_ENABLED / SET_STREAM) を
 // 処理した後に呼ぶ。全タブが無音の間はタイマーが大きく間引かれることがあるが、メッセージの処理は間引かれない
 // ので、popup が最初のメーター値をすぐ受け取れる (受け取るまでミキサーの一覧は読み込み中の表示になる)。
@@ -102,7 +103,7 @@ export const publishMeterSnapshot = (): void => {
   const nowMs = performance.now();
   const samples = listEntries().map((entry) => {
     const levels = sampleGraphLevels(entry.graph);
-    return toMeterSample(entry, levels, peekAutoMakeupDb(entry), peekMixerResult(entry, levels, nowMs));
+    return toMeterSample(entry, levels, peekAutoMakeupDb(entry), observeMixerForSnapshot(entry, levels, nowMs));
   });
   publishSamples(samples);
 };

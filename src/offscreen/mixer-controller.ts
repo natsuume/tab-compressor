@@ -51,9 +51,21 @@ export type MixerTickResult = {
 
 const BYPASS_RESULT: MixerTickResult = { mixerAutoDb: null, mixerGainDb: null, fullSilenceSec: null };
 
-// 完全な無音の秒数に足す経過秒。前回この秒数を進めた (または 0 に戻した) 時刻から nowMs までの秒数。
-const activityDtSecOf = (entry: RegistryEntry, nowMs: number): number =>
-  Math.max(0, (nowMs - entry.fullSilenceUpdatedAtMs) / 1000);
+// 1 ブロック分の入力の音量 (inputDb) で、タブの完全な無音の秒数を進めて記録する。休止中になったら、
+// 音量の計測状態を初期化し、上げる向きの保留を掛ける。処理ループの tick と、即時のメーター値の配信の
+// 両方から呼ぶ。どちらが先に 1 分を見つけても、休止中になったときの処理を同じように行うため。
+// 足す経過秒は、前回この秒数を進めた (または 0 に戻した) 時刻から nowMs までの秒数。
+const observeTabActivity = (entry: RegistryEntry, inputDb: number, nowMs: number): void => {
+  const dtSec = Math.max(0, (nowMs - entry.fullSilenceUpdatedAtMs) / 1000);
+  const activity = stepTabActivity(entry.fullSilenceSec, inputDb, dtSec);
+  entry.fullSilenceSec = activity.fullSilenceSec;
+  entry.fullSilenceUpdatedAtMs = nowMs;
+  if (activity.becameInactive) {
+    entry.loudnessState = INITIAL_TAB_LOUDNESS_STATE;
+  }
+  // 休止中なら残り秒数を保留の秒数にする。計測していない扱い (measured = false) なので減らしはしない。
+  entry.riseHoldSec = stepRiseHoldSec(entry.riseHoldSec, entry.fullSilenceSec, false, 0);
+};
 
 // 1 tick 分の計測値で全タブのミキサーを更新して GainNode に反映し、tabId ごとの表示用の値を返す。
 // 0. コンプレッサー ON の各タブで、完全な無音の秒数を進める (stepTabActivity)。完全な無音が 1 分続いて
@@ -87,12 +99,7 @@ export const runMixerTick = (
   const results = new Map<number, MixerTickResult>();
   for (const { entry, levels, autoMakeupDb } of enabledInputs) {
     const inputDb = meanSquareToDb(levels.inputMeanSquare);
-    const activity = stepTabActivity(entry.fullSilenceSec, inputDb, activityDtSecOf(entry, nowMs));
-    entry.fullSilenceSec = activity.fullSilenceSec;
-    entry.fullSilenceUpdatedAtMs = nowMs;
-    if (activity.becameInactive) {
-      entry.loudnessState = INITIAL_TAB_LOUDNESS_STATE;
-    }
+    observeTabActivity(entry, inputDb, nowMs);
     const balanceLevelDb = estimateBalanceLevelDb({
       compressedMeanSquare: levels.compressedMeanSquare,
       staticCompensationDb: estimateAutoMakeupCompensationDb(entry.params),
@@ -161,25 +168,21 @@ export const runMixerTick = (
   return results;
 };
 
-// ミキサーの状態を進めずに、tabId ごとの表示用の値を返す (runMixerTick の戻り値と同じ形)。
-// 完全な無音の秒数は、levels (この時点で計測した値) と nowMs から、runMixerTick と同じ計算で求める。
-// 前回の tick の値をそのまま返すと、タイマーが間引かれている間に、もう 1 分を超えたタブを表示したり、
-// 音が戻ったタブを非表示のままにしたりするため。求めた秒数は entry に書き込まない。
-export const peekMixerResult = (
+// 即時のメーター値の配信用に、tabId ごとの表示用の値を返す (runMixerTick の戻り値と同じ形)。
+// 完全な無音の秒数だけは、levels (この時点で計測した値) と nowMs で runMixerTick と同じように進めて記録する
+// (observeTabActivity)。前回の tick の値をそのまま返すと、タイマーが間引かれている間に、もう 1 分を超えた
+// タブを表示したり、音が戻ったタブを非表示のままにしたりするため。音量の平均と自動補正は進めない。
+export const observeMixerForSnapshot = (
   entry: RegistryEntry,
   levels: GraphLevels,
   nowMs: number,
 ): MixerTickResult => {
   if (!entry.graph.enabled) return BYPASS_RESULT;
   const { autoBalance } = mixerSettings;
-  const { fullSilenceSec } = stepTabActivity(
-    entry.fullSilenceSec,
-    meanSquareToDb(levels.inputMeanSquare),
-    activityDtSecOf(entry, nowMs),
-  );
+  observeTabActivity(entry, meanSquareToDb(levels.inputMeanSquare), nowMs);
   return {
     mixerAutoDb: autoBalance ? entry.autoBalanceGainDb : null,
     mixerGainDb: computeMixerGainDb(entry.autoBalanceGainDb, entry.mixerOffsetDb, autoBalance),
-    fullSilenceSec,
+    fullSilenceSec: entry.fullSilenceSec,
   };
 };
