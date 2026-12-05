@@ -44,6 +44,7 @@ const settledState = (
   levelsBeforeRise: null,
   nextRiseIsReturn: false,
   sinceRiseSec: Number.POSITIVE_INFINITY,
+  louderReturnSec: 0,
   revertToGainDb: null,
   ...overrides,
 });
@@ -639,7 +640,7 @@ describe('stepTabLoudness: 大きくなる向きの追従モードに入る直�
     expect(near.levelsBeforeRise?.raisedSec).toBe(REMEMBERED.raisedSec);
   });
 
-  it('levelsBeforeRiseMemorySec を過ぎて捨てるとき、大きく鳴っていた時間の方が長く、遅い平均が覚えた値の近くにあれば、nextRiseIsReturn を true にする', () => {
+  it('levelsBeforeRiseMemorySec を過ぎて捨てるとき、大きく鳴っていた時間の方が長く、遅い平均が覚えた値の近くにあれば、louderReturnSec を levelsBeforeRiseMemorySec にする', () => {
     // 戻した直後 (遅い平均は覚えた値) で、大きく鳴っていた時間 (8 秒) が経過秒の半分を超えている
     const reverted = settledState(-32, {
       inputLoudnessDb: -22,
@@ -650,21 +651,41 @@ describe('stepTabLoudness: 大きくなる向きの追従モードに入る直�
     const measurement = { inputDb: -22, balanceLevelDb: -32, dtSec: TICK_SEC, autoBalanceGainDb: 0 };
     const next = stepTabLoudness(reverted, measurement);
     expect(next.levelsBeforeRise).toBeNull();
-    expect(next.nextRiseIsReturn).toBe(true);
+    expect(next.louderReturnSec).toBe(MEMORY_SEC);
+    expect(next.nextRiseIsReturn).toBe(false);
     // 覚えた値の近くで鳴っていた時間の方が長ければ (悲鳴が続く場合など)、捨てても true にしない
     const screams = stepTabLoudness(
       { ...reverted, levelsBeforeRise: { ...REMEMBERED, elapsedSec: MEMORY_SEC, raisedSec: 3, awaitingRevert: false } },
       measurement,
     );
     expect(screams.levelsBeforeRise).toBeNull();
-    expect(screams.nextRiseIsReturn).toBe(false);
+    expect(screams.louderReturnSec).toBe(0);
     // 遅い平均が大きい音量に付いていった後 (大きい音が 10 秒を超えて続いた場合) は true にしない
     const louder = stepTabLoudness(
       settledState(-20, { levelsBeforeRise: { ...REMEMBERED, elapsedSec: MEMORY_SEC, raisedSec: 9 } }),
       { inputDb: INPUT_DB, balanceLevelDb: -20, dtSec: TICK_SEC, autoBalanceGainDb: 0 },
     );
     expect(louder.levelsBeforeRise).toBeNull();
-    expect(louder.nextRiseIsReturn).toBe(false);
+    expect(louder.louderReturnSec).toBe(0);
+  });
+
+  it('louderReturnSec は silenceDtSec だけ減らし、0 より大きい間は大きくなる向きの追従モードに入っても覚えず、入ったら 0 に戻す', () => {
+    const measurement = { dtSec: 0.5, silenceDtSec: 1, autoBalanceGainDb: 6 };
+    const waiting = stepTabLoudness(settledState(-30, { louderReturnSec: 5 }), {
+      ...measurement,
+      inputDb: INPUT_DB,
+      balanceLevelDb: -30,
+    });
+    expect(waiting.louderReturnSec).toBeCloseTo(4);
+    const rising = stepTabLoudness(settledState(-30, { louderReturnSec: 5 }), {
+      inputDb: -20,
+      balanceLevelDb: -20,
+      dtSec: MIXER_CONFIG.fastLoudnessTimeConstantSec,
+      autoBalanceGainDb: 6,
+    });
+    expect(rising.catchUpDirection).toBe('rising');
+    expect(rising.levelsBeforeRise).toBeNull();
+    expect(rising.louderReturnSec).toBe(0);
   });
 
   it('levelsBeforeRiseMemorySec を過ぎても、大きな音の途中で、覚えた値の近くで鳴っていた時間の方が長ければ捨てない', () => {
@@ -1165,6 +1186,24 @@ describe('大きい音源が短い間だけ元の音量に戻ることを繰り�
       expect(revertedAtSec.length).toBeGreaterThan(0);
       expect(revertedAtSec.every((sec) => sec <= 12)).toBe(true);
     }
+  });
+});
+
+describe('1 回だけの長めの大きな区間の後の自動補正 (stepTabLoudness と stepAutoBalanceGain)', () => {
+  it('6 秒続いた大きな区間を戻した後、元の音量が 20 秒続いてから来た悲鳴も戻す', () => {
+    const loudEndSec = 6;
+    const screamSec = loudEndSec + 20;
+    const trace = simulateAutoBalance(
+      { state: settledAt(-30), gainDb: 6 },
+      -24,
+      (sec) => (sec <= loudEndSec || (sec > screamSec && sec <= screamSec + 1) ? -15 : -30),
+      screamSec + 5,
+    );
+    const gainAt = (sec: number): number =>
+      trace.find((point) => point.sec >= sec - 1e-9)?.gainDb ?? Number.NaN;
+    // 大きな区間の後も、悲鳴の後も、1 秒ほどで元の補正の 1 dB 以内に戻る
+    expect(Math.abs(gainAt(loudEndSec + 2) - 6)).toBeLessThan(1);
+    expect(Math.abs(gainAt(screamSec + 2) - 6)).toBeLessThan(1);
   });
 });
 

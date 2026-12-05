@@ -151,6 +151,10 @@ export type TabLoudnessState = {
   nextRiseIsReturn: boolean;
   // 最後に大きくなる向きの追従モードに入ってからの秒数 (silenceDtSec で数える)。入ったことが無ければ無限大
   sinceRiseSec: number;
+  // 大きい音量で鳴っていた時間の方が長いまま覚えた値を捨ててから (ageLevelsBeforeRise の discardedAsLouder)、
+  // 次に大きくなる向きの追従モードに入ったときを元の音量への戻りとして扱う残り秒数 (silenceDtSec で減らす)。
+  // 0 より大きい間は levelsBeforeRise を覚えない。大きくなる向きの追従モードに入ったら 0 に戻す
+  louderReturnSec: number;
   // この更新で遅い平均を levelsBeforeRise の値に戻したときの、戻す先の自動補正 (dB)。戻していなければ null。
   // 呼び出し側は stepAutoBalanceGain に渡す
   revertToGainDb: number | null;
@@ -171,6 +175,7 @@ export const INITIAL_TAB_LOUDNESS_STATE: TabLoudnessState = {
   levelsBeforeRise: null,
   nextRiseIsReturn: false,
   sinceRiseSec: Number.POSITIVE_INFINITY,
+  louderReturnSec: 0,
   revertToGainDb: null,
 };
 
@@ -191,8 +196,9 @@ export type TabLoudnessMeasurement = {
 
 // 計測値 1 ブロック分でタブの音量の状態を更新し、新しい状態オブジェクトを返す (引数は変更しない)。
 // どの場合も elapsedSec に dtSec、sinceRiseSec に silenceDtSec を足し、revertToGainDb を null にし、
-// ageLevelsBeforeRise で覚えた値 (levelsBeforeRise) の経過秒を進める (discardedAsLouder なら nextRiseIsReturn を
-// true にする)。そのうえで上から順に判定する。
+// ageLevelsBeforeRise で覚えた値 (levelsBeforeRise) の経過秒を進める。louderReturnSec は、discardedAsLouder なら
+// config.levelsBeforeRiseMemorySec にし、そうでなければ silenceDtSec だけ減らす (0 未満にはしない)。
+// そのうえで上から順に判定する。
 // 1. 足した後の elapsedSec が config.warmupSec 未満なら、それ以外のフィールドは据え置く
 // 2. inputDb が config.gateDb 未満なら、silentSec に silenceDtSec (省略時は dtSec) を足す。足した後の silentSec が
 //    config.soundingHoldSec を超えたら catchUpDirection を null、dropPendingSec を 0 に戻し、
@@ -226,8 +232,10 @@ export const stepTabLoudness = (
     ...state,
     elapsedSec,
     levelsBeforeRise,
-    nextRiseIsReturn: state.nextRiseIsReturn || discardedAsLouder,
     sinceRiseSec: state.sinceRiseSec + silenceDtSec,
+    louderReturnSec: discardedAsLouder
+      ? config.levelsBeforeRiseMemorySec
+      : Math.max(0, state.louderReturnSec - silenceDtSec),
     revertToGainDb: null,
   };
   if (elapsedSec < config.warmupSec) {
@@ -286,7 +294,7 @@ export const stepTabLoudness = (
     recentTimeConstantSec,
   );
   const levels = { fastLoudnessDb, fastInputLoudnessDb, recentLoudnessDb, recentInputLoudnessDb };
-  const current = { ...state, levelsBeforeRise, nextRiseIsReturn: carried.nextRiseIsReturn };
+  const current = { ...state, levelsBeforeRise, louderReturnSec: carried.louderReturnSec };
   const reverted = revertToLevelsBeforeRise(current, levels, config);
   const base = reverted ?? current;
   const { catchUpDirection, dropPendingSec } = decideCatchUp(base, levels, silenceDtSec, config);
@@ -360,8 +368,10 @@ type AgedLevelsBeforeRise = {
 // 大きい音量で鳴っていた時間の方が長いとき (大きい音源が短い間だけ元の音量に戻ることを繰り返すときなど) は、
 // 大きい音量をタブの音量として扱い、戻すたびに補正を上げ下げし続けないよう捨てる。そのとき 2 つの遅い平均が
 // どちらも覚えた値 + config.catchUpEnterDb 以下なら (戻した後にまだ上がっていなければ)、discardedAsLouder を
-// true にする。呼び出し側は次に大きくなる向きの追従モードに入る 1 回を元の音量への戻りとして扱い、戻したばかりの
-// 遅い平均 (元の音量) を新しい値として覚え直さない。
+// true にする。呼び出し側は、捨ててから config.levelsBeforeRiseMemorySec 以内に大きくなる向きの追従モードに入る
+// 1 回を元の音量への戻りとして扱い、戻したばかりの遅い平均 (元の音量) を新しい値として覚え直さない (louderReturnSec)。
+// 期限を設けるのは、1 回だけの長めの大きな区間を戻した後に元の音量が続いたときに、ずっと後の無関係な悲鳴まで
+// 戻りとして扱わないため。
 const ageLevelsBeforeRise = (
   state: TabLoudnessState,
   silenceDtSec: number,
@@ -442,7 +452,7 @@ const revertToLevelsBeforeRise = (
 };
 
 // stepTabLoudness の手順 4-d。この tick で大きくなる向きの追従モードに入った (state は追従モードが rising でなく、
-// catchUpDirection が rising) ときに、state.nextRiseIsReturn が false なら、次の値を返す。
+// catchUpDirection が rising) ときに、state.nextRiseIsReturn が false で state.louderReturnSec が 0 なら、次の値を返す。
 // - 覚えている値があれば、値は書き換えずに awaitingRevert を true にした値
 // - 覚えている値が無ければ、state の 2 つの遅い平均と autoBalanceGainDb を経過秒 0 として覚えた値
 // それ以外は state.levelsBeforeRise をそのまま返す。
@@ -455,6 +465,7 @@ const rememberLevelsBeforeRise = (
   if (
     !enteredRising
     || state.nextRiseIsReturn
+    || state.louderReturnSec > 0
     || state.loudnessDb === null
     || state.inputLoudnessDb === null
   ) {
@@ -471,12 +482,13 @@ const rememberLevelsBeforeRise = (
   };
 };
 
-// stepTabLoudness の手順 4-d。nextRiseIsReturn と sinceRiseSec を更新した値を返す。sinceRiseSec には、
+// stepTabLoudness の手順 4-d。nextRiseIsReturn・sinceRiseSec・louderReturnSec を更新した値を返す。sinceRiseSec には、
 // この tick の silenceDtSec を足した後の秒数を渡す。上から順に判定する。
-// 1. この tick で大きくなる向きの追従モードに入ったら、nextRiseIsReturn を false、sinceRiseSec を 0 にする
+// 1. この tick で大きくなる向きの追従モードに入ったら、nextRiseIsReturn を false、sinceRiseSec と louderReturnSec を
+//    0 にする
 // 2. この tick で小さくなる向きの追従モードに入り、sinceRiseSec が config.catchUpDropHoldSec +
 //    config.levelsBeforeRiseMemorySec (30 秒) を超えていれば、nextRiseIsReturn を true にする
-// 3. それ以外は nextRiseIsReturn を据え置く
+// 3. それ以外は nextRiseIsReturn と louderReturnSec を据え置く
 // 大きくなる向きの追従モードに入ってから 30 秒以内に小さくなる向きの追従モードに入ったときは、大きな音を
 // 戻さずに保留した後で元の音量へ追っただけなので、音源が静かになったとはみなさない。ここで true にすると、
 // 静かな音源で 20 秒を超える間隔の悲鳴が続くときに、どの悲鳴も戻さなくなるため。
@@ -485,14 +497,18 @@ const updateRiseReturnTracking = (
   catchUpDirection: CatchUpDirection | null,
   sinceRiseSec: number,
   config: MixerConfig,
-): Pick<TabLoudnessState, 'nextRiseIsReturn' | 'sinceRiseSec'> => {
+): Pick<TabLoudnessState, 'nextRiseIsReturn' | 'sinceRiseSec' | 'louderReturnSec'> => {
   if (catchUpDirection === 'rising' && state.catchUpDirection !== 'rising') {
-    return { nextRiseIsReturn: false, sinceRiseSec: 0 };
+    return { nextRiseIsReturn: false, sinceRiseSec: 0, louderReturnSec: 0 };
   }
   const enteredFalling = catchUpDirection === 'falling' && state.catchUpDirection !== 'falling';
   const quieted =
     enteredFalling && sinceRiseSec > config.catchUpDropHoldSec + config.levelsBeforeRiseMemorySec;
-  return { nextRiseIsReturn: quieted || state.nextRiseIsReturn, sinceRiseSec };
+  return {
+    nextRiseIsReturn: quieted || state.nextRiseIsReturn,
+    sinceRiseSec,
+    louderReturnSec: state.louderReturnSec,
+  };
 };
 
 // stepTabLoudness の手順 4-e。遅い平均 slowDb を 1 ブロック分更新した値を返す。
