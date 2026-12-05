@@ -50,16 +50,6 @@ describe('stepTabActivity', () => {
     expect(isMixerTabInactive(next.fullSilenceSec)).toBe(false);
   });
 
-  it('音が出ていた直後の最初の静かなブロックでは、足す秒数を 30 秒までにする', () => {
-    expect(stepTabActivity(0, -100, 100)).toEqual({ fullSilenceSec: 30, becameInactive: false });
-    expect(stepTabActivity(0, -100, 0.5)).toEqual({ fullSilenceSec: 0.5, becameInactive: false });
-  });
-
-  it('直前のブロックも完全に無音なら、経過秒を上限なしで足す', () => {
-    expect(stepTabActivity(30, -100, 100)).toEqual({ fullSilenceSec: 130, becameInactive: true });
-    expect(stepTabActivity(0.5, -100, 70)).toEqual({ fullSilenceSec: 70.5, becameInactive: true });
-  });
-
   it('config の fullSilenceDb と inactiveAfterSec で判定する', () => {
     const config = { ...MIXER_ACTIVITY_CONFIG, fullSilenceDb: -60, inactiveAfterSec: 5 };
     expect(stepTabActivity(4.5, -70, 0.5, config)).toEqual({ fullSilenceSec: 5, becameInactive: true });

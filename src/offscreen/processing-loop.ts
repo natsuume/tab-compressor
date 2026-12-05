@@ -1,16 +1,11 @@
 import { METER_INTERVAL_MS } from '@/shared/constants';
 import { linearToDb, meanSquareToDb } from '@/shared/level-math';
 import type { MeterSample } from '@/shared/meter-sample';
-import { peekAutoMakeupDb, runAutoMakeupTick } from './auto-makeup-controller';
-import { listEntries, type RegistryEntry } from './graph-registry';
-import { sampleGraphLevels, type GraphLevels } from './level-sampler';
+import { runAutoMakeupTick } from './auto-makeup-controller';
+import { listEntries } from './graph-registry';
+import { sampleGraphLevels } from './level-sampler';
 import { publishMeterBatch } from './meter-broadcaster';
-import {
-  observeMixerForSnapshot,
-  runMixerTick,
-  type MixerTickInput,
-  type MixerTickResult,
-} from './mixer-controller';
+import { runMixerTick, type MixerTickInput, type MixerTickResult } from './mixer-controller';
 
 // 1 tick で進める経過秒の上限。タイマーが間引かれて tick 間隔が空いたときに、
 // 1 ブロックの計測値だけで自動 Makeup やミキサーの平均が決まってしまわないようにする。
@@ -54,33 +49,23 @@ const tick = (): void => {
     );
     mixerInputs.push({ entry, levels, autoMakeupDb });
   }
-  const mixerResults = runMixerTick(mixerInputs, dtSec, silenceDtSec, nowMs);
+  const mixerResults = runMixerTick(mixerInputs, dtSec, silenceDtSec);
 
-  const samples: MeterSample[] = mixerInputs.map(({ entry, levels, autoMakeupDb }) =>
-    toMeterSample(entry, levels, autoMakeupDb, mixerResults.get(entry.tabId) ?? NO_MIXER_RESULT));
-  publishSamples(samples);
-};
-
-// タブ 1 つ分の計測値と表示用の値から、配信するメーター値を作る。
-const toMeterSample = (
-  entry: RegistryEntry,
-  levels: GraphLevels,
-  autoMakeupDb: number | null,
-  mixer: MixerTickResult,
-): MeterSample => ({
-  tabId: entry.tabId,
-  inRmsDb: meanSquareToDb(levels.inputMeanSquare),
-  inPeakDb: linearToDb(levels.inputPeak),
-  outRmsDb: meanSquareToDb(levels.outputMeanSquare),
-  outPeakDb: linearToDb(levels.outputPeak),
-  reductionDb: entry.graph.compressor.reduction,
-  autoMakeupDb,
-  mixerAutoDb: mixer.mixerAutoDb,
-  mixerGainDb: mixer.mixerGainDb,
-  fullSilenceSec: mixer.fullSilenceSec,
-});
-
-const publishSamples = (samples: MeterSample[]): void => {
+  const samples: MeterSample[] = mixerInputs.map(({ entry, levels, autoMakeupDb }) => {
+    const mixer = mixerResults.get(entry.tabId) ?? NO_MIXER_RESULT;
+    return {
+      tabId: entry.tabId,
+      inRmsDb: meanSquareToDb(levels.inputMeanSquare),
+      inPeakDb: linearToDb(levels.inputPeak),
+      outRmsDb: meanSquareToDb(levels.outputMeanSquare),
+      outPeakDb: linearToDb(levels.outputPeak),
+      reductionDb: entry.graph.compressor.reduction,
+      autoMakeupDb,
+      mixerAutoDb: mixer.mixerAutoDb,
+      mixerGainDb: mixer.mixerGainDb,
+      fullSilenceSec: mixer.fullSilenceSec,
+    };
+  });
   if (samples.length > 0) {
     publishMeterBatch({ timestamp: Date.now(), samples });
   }
@@ -90,20 +75,4 @@ const publishSamples = (samples: MeterSample[]): void => {
 export const startProcessingLoop = (): void => {
   if (timerId !== null) return;
   timerId = self.setInterval(tick, METER_INTERVAL_MS);
-};
-
-// 次のタイマーを待たずに、いまの計測値と各タブの状態からメーター値を作って配信する。自動 Makeup と、
-// ミキサーの音量の平均・自動補正は進めない。前回の tick からの経過秒で進めると、ON にした直後のタブで、
-// 新しい音が流れる前に計測の準備時間 (warmup) を越えてしまうため。完全な無音の秒数だけは、tick と同じく
-// 進めて記録する (observeMixerForSnapshot)。
-// popup からの配信の要求を受けたときと、popup を開いたときに SW から届くメッセージ (SET_ENABLED / SET_STREAM) を
-// 処理した後に呼ぶ。全タブが無音の間はタイマーが大きく間引かれることがあるが、メッセージの処理は間引かれない
-// ので、popup が最初のメーター値をすぐ受け取れる (受け取るまでミキサーの一覧は読み込み中の表示になる)。
-export const publishMeterSnapshot = (): void => {
-  const nowMs = performance.now();
-  const samples = listEntries().map((entry) => {
-    const levels = sampleGraphLevels(entry.graph);
-    return toMeterSample(entry, levels, peekAutoMakeupDb(entry), observeMixerForSnapshot(entry, levels, nowMs));
-  });
-  publishSamples(samples);
 };

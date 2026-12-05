@@ -25,9 +25,6 @@ export type MixerActivityConfig = {
   recentSoundSec: number;
   // 休止中のタブで音が戻ってから、自動補正を上げる向きに進めない秒数
   riseHoldAfterResumeSec: number;
-  // 音が出ていた直後の最初の静かなブロックで、完全な無音の秒数に足す秒数の上限。inactiveAfterSec より
-  // 小さくし、休止中になるには静かなブロックが 2 回以上続く必要があるようにする
-  maxFirstSilenceStepSec: number;
 };
 
 export const MIXER_ACTIVITY_CONFIG: MixerActivityConfig = {
@@ -36,7 +33,6 @@ export const MIXER_ACTIVITY_CONFIG: MixerActivityConfig = {
   recentSoundSec: 10,
   // 小さくなる向きの保留と同じ待ち時間にする
   riseHoldAfterResumeSec: MIXER_CONFIG.catchUpDropHoldSec,
-  maxFirstSilenceStepSec: 30,
 };
 
 // 完全な無音の秒数が config.inactiveAfterSec 以上なら休止中 (true)。
@@ -52,24 +48,18 @@ export type TabActivityStep = {
   becameInactive: boolean;
 };
 
-// 計測値 1 ブロック分で、完全な無音の秒数を更新する (引数は変更しない)。上から順に判定する。
-// 1. inputDb が config.fullSilenceDb 以上なら 0 に戻す
-// 2. fullSilenceSec が 0 (直前のブロックで音が出ていた、または ON にした直後) なら、dtSec を
-//    config.maxFirstSilenceStepSec までに抑えて足す
-// 3. それ以外 (直前のブロックも完全に無音) は dtSec をそのまま足す
-// dtSec には、前回この秒数を進めた時刻 (0 に戻した直後は戻した時刻) からの実際の経過秒を渡す。
-// 全タブが無音の間は Offscreen のタイマーが大きく間引かれることがあり、処理ループの経過秒の上限
-// (1 tick 1.5 秒) で数えると、1 分に届くまでに実際の時間より長くかかるため。2 で上限を設けるのは、
-// スリープからの復帰などで tick の間隔が大きく空いた直後の静かなブロック 1 つだけでは休止中にならない
-// ようにするため。静かなブロックが続いたと確かめられた後は、実際の経過秒どおりに 1 分に届く。
+// 計測値 1 ブロック分で、完全な無音の秒数を更新する (引数は変更しない)。
+// inputDb が config.fullSilenceDb 未満なら fullSilenceSec に dtSec を足し、そうでなければ 0 に戻す。
+// dtSec には、処理ループが無音の経過秒として渡す値 (silenceDtSec、1 tick 1.5 秒まで) を使う。
+// タイマーが 1 秒に 1 回程度に間引かれても実際の時間どおりに数え、スリープからの復帰などで tick の間隔が
+// 大きく空いた直後の静かなブロック 1 つだけで、空いた時間すべてを無音と数えないようにする。
 export const stepTabActivity = (
   fullSilenceSec: number,
   inputDb: number,
   dtSec: number,
   config: MixerActivityConfig = MIXER_ACTIVITY_CONFIG,
 ): TabActivityStep => {
-  const addSec = fullSilenceSec === 0 ? Math.min(dtSec, config.maxFirstSilenceStepSec) : dtSec;
-  const nextFullSilenceSec = inputDb < config.fullSilenceDb ? fullSilenceSec + addSec : 0;
+  const nextFullSilenceSec = inputDb < config.fullSilenceDb ? fullSilenceSec + dtSec : 0;
   return {
     fullSilenceSec: nextFullSilenceSec,
     becameInactive:

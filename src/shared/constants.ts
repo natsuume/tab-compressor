@@ -3,10 +3,6 @@ export const METER_INTERVAL_MS = Math.round(1000 / METER_HZ);
 
 export const BROADCAST_CHANNEL_METERS = 'tab-volume-balancer/meters';
 
-// popup が Offscreen に、次のタイマーを待たずにメーター値を配信するよう求める BroadcastChannel の名前。
-// メッセージの中身は使わない。
-export const BROADCAST_CHANNEL_METER_REQUESTS = 'tab-volume-balancer/meter-requests';
-
 // popup 生存検知用 Port の名前接頭辞。`monitor:<tabId>` 形式で接続する。
 export const MONITOR_PORT_PREFIX = 'monitor:';
 

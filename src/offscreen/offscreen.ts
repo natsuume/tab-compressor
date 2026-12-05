@@ -11,12 +11,8 @@ import {
   stopMonitoringTab,
   updateTabParams,
 } from './graph-registry';
-import { listenMeterRequests } from './meter-broadcaster';
 import { applyMixerSettings } from './mixer-controller';
-import { publishMeterSnapshot, startProcessingLoop } from './processing-loop';
-
-// popup を開いたときに useTabMeters が送る要求で、次のタイマーを待たずにメーター値を配信する (状態は進めない)。
-listenMeterRequests(publishMeterSnapshot);
+import { startProcessingLoop } from './processing-loop';
 
 type TargetedEnvelope = { target?: unknown };
 
@@ -46,13 +42,11 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
           );
           applyMixerSettings(normalizeMixerSettings(raw.mixer.settings));
           startProcessingLoop();
-          publishMeterSnapshot();
           return { ok: true };
         case 'SET_ENABLED':
           if (!setTabEnabled(raw.tabId, raw.enabled, normalizeCompressorParams(raw.params))) {
             return { ok: false, error: OFFSCREEN_NO_GRAPH_ERROR };
           }
-          publishMeterSnapshot();
           return { ok: true };
         case 'UPDATE_PARAMS':
           if (!updateTabParams(raw.tabId, normalizeCompressorParams(raw.params))) {
