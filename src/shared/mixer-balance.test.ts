@@ -639,6 +639,34 @@ describe('stepTabLoudness: 大きくなる向きの追従モードに入る直�
     expect(near.levelsBeforeRise?.raisedSec).toBe(REMEMBERED.raisedSec);
   });
 
+  it('levelsBeforeRiseMemorySec を過ぎて捨てるとき、大きく鳴っていた時間の方が長く、遅い平均が覚えた値の近くにあれば、nextRiseIsReturn を true にする', () => {
+    // 戻した直後 (遅い平均は覚えた値) で、大きく鳴っていた時間 (8 秒) が経過秒の半分を超えている
+    const reverted = settledState(-32, {
+      inputLoudnessDb: -22,
+      fastInputLoudnessDb: -22,
+      recentInputLoudnessDb: -22,
+      levelsBeforeRise: { ...REMEMBERED, elapsedSec: MEMORY_SEC, raisedSec: 8, awaitingRevert: false },
+    });
+    const measurement = { inputDb: -22, balanceLevelDb: -32, dtSec: TICK_SEC, autoBalanceGainDb: 0 };
+    const next = stepTabLoudness(reverted, measurement);
+    expect(next.levelsBeforeRise).toBeNull();
+    expect(next.nextRiseIsReturn).toBe(true);
+    // 覚えた値の近くで鳴っていた時間の方が長ければ (悲鳴が続く場合など)、捨てても true にしない
+    const screams = stepTabLoudness(
+      { ...reverted, levelsBeforeRise: { ...REMEMBERED, elapsedSec: MEMORY_SEC, raisedSec: 3, awaitingRevert: false } },
+      measurement,
+    );
+    expect(screams.levelsBeforeRise).toBeNull();
+    expect(screams.nextRiseIsReturn).toBe(false);
+    // 遅い平均が大きい音量に付いていった後 (大きい音が 10 秒を超えて続いた場合) は true にしない
+    const louder = stepTabLoudness(
+      settledState(-20, { levelsBeforeRise: { ...REMEMBERED, elapsedSec: MEMORY_SEC, raisedSec: 9 } }),
+      { inputDb: INPUT_DB, balanceLevelDb: -20, dtSec: TICK_SEC, autoBalanceGainDb: 0 },
+    );
+    expect(louder.levelsBeforeRise).toBeNull();
+    expect(louder.nextRiseIsReturn).toBe(false);
+  });
+
   it('levelsBeforeRiseMemorySec を過ぎても、大きな音の途中で、覚えた値の近くで鳴っていた時間の方が長ければ捨てない', () => {
     const measurement = { inputDb: INPUT_DB, balanceLevelDb: -20, dtSec: 0.5, silenceDtSec: 1, autoBalanceGainDb: 0 };
     const kept = stepTabLoudness(
@@ -1120,6 +1148,22 @@ describe('短い大きな音の後の自動補正 (stepTabLoudness と stepAutoB
       for (const point of quietTail) {
         expect(Math.abs(point.gainDb - 6)).toBeLessThan(1);
       }
+    }
+  });
+});
+
+describe('大きい音源が短い間だけ元の音量に戻ることを繰り返すときの自動補正 (stepTabLoudness と stepAutoBalanceGain)', () => {
+  it('10 dB 大きい音源が 4〜12 秒ごとに 1〜2 秒だけ元の音量に戻っても、補正を戻すのは大きくなってから 12 秒以内だけ', () => {
+    for (const [periodSec, dipSec] of [[4, 1], [6, 1.5], [10, 2], [12, 2]]) {
+      let tab: MixerTab = { state: settledAt(-30), gainDb: 6 };
+      const revertedAtSec: number[] = [];
+      for (let tick = 1; tick * TICK_SEC <= 60; tick += 1) {
+        const sec = tick * TICK_SEC;
+        tab = stepMixerTab(tab, sec % periodSec >= periodSec - dipSec ? -30 : -20, -24);
+        if (tab.state.revertToGainDb !== null) revertedAtSec.push(sec);
+      }
+      expect(revertedAtSec.length).toBeGreaterThan(0);
+      expect(revertedAtSec.every((sec) => sec <= 12)).toBe(true);
     }
   });
 });

@@ -191,7 +191,8 @@ export type TabLoudnessMeasurement = {
 
 // 計測値 1 ブロック分でタブの音量の状態を更新し、新しい状態オブジェクトを返す (引数は変更しない)。
 // どの場合も elapsedSec に dtSec、sinceRiseSec に silenceDtSec を足し、revertToGainDb を null にし、
-// ageLevelsBeforeRise で覚えた値 (levelsBeforeRise) の経過秒を進める。そのうえで上から順に判定する。
+// ageLevelsBeforeRise で覚えた値 (levelsBeforeRise) の経過秒を進める (discardedAsLouder なら nextRiseIsReturn を
+// true にする)。そのうえで上から順に判定する。
 // 1. 足した後の elapsedSec が config.warmupSec 未満なら、それ以外のフィールドは据え置く
 // 2. inputDb が config.gateDb 未満なら、silentSec に silenceDtSec (省略時は dtSec) を足す。足した後の silentSec が
 //    config.soundingHoldSec を超えたら catchUpDirection を null、dropPendingSec を 0 に戻し、
@@ -220,11 +221,12 @@ export const stepTabLoudness = (
 ): TabLoudnessState => {
   const { inputDb, balanceLevelDb, dtSec, silenceDtSec = dtSec, autoBalanceGainDb } = measurement;
   const elapsedSec = state.elapsedSec + dtSec;
-  const levelsBeforeRise = ageLevelsBeforeRise(state, silenceDtSec, config);
+  const { levelsBeforeRise, discardedAsLouder } = ageLevelsBeforeRise(state, silenceDtSec, config);
   const carried = {
     ...state,
     elapsedSec,
     levelsBeforeRise,
+    nextRiseIsReturn: state.nextRiseIsReturn || discardedAsLouder,
     sinceRiseSec: state.sinceRiseSec + silenceDtSec,
     revertToGainDb: null,
   };
@@ -284,7 +286,7 @@ export const stepTabLoudness = (
     recentTimeConstantSec,
   );
   const levels = { fastLoudnessDb, fastInputLoudnessDb, recentLoudnessDb, recentInputLoudnessDb };
-  const current = { ...state, levelsBeforeRise };
+  const current = { ...state, levelsBeforeRise, nextRiseIsReturn: carried.nextRiseIsReturn };
   const reverted = revertToLevelsBeforeRise(current, levels, config);
   const base = reverted ?? current;
   const { catchUpDirection, dropPendingSec } = decideCatchUp(base, levels, silenceDtSec, config);
@@ -339,6 +341,15 @@ const isRaisedAboveLevelsBeforeRise = (
   );
 };
 
+// ageLevelsBeforeRise の結果。
+type AgedLevelsBeforeRise = {
+  // 経過秒を進めた覚えた値。捨てたら null
+  levelsBeforeRise: LevelsBeforeRise | null;
+  // 遅い平均が覚えた値の近くにある (戻した後にまだ上がっていない) のに、大きい音量で鳴っていた時間の方が
+  // 長いまま捨てたか。大きい音源が短い間だけ元の音量に戻ることを繰り返していたことを表す
+  discardedAsLouder: boolean;
+};
+
 // state の覚えた値 (levelsBeforeRise) の経過秒を silenceDtSec だけ進めた値を返す。覚えていなければ null のまま。
 // 更新前の state が isRaisedAboveLevelsBeforeRise なら、raisedSec にも silenceDtSec を足す。
 // 足した後の経過秒が config.levelsBeforeRiseMemorySec を超えたら、次の両方を満たす間だけ残し、それ以外は
@@ -347,20 +358,30 @@ const isRaisedAboveLevelsBeforeRise = (
 // - raisedSec が経過秒の半分以下 (覚えた音量の近くで鳴っていた時間の方が長い)
 // 悲鳴が 10 秒前後の間隔で続くときに、2 回目の悲鳴の途中で捨てて戻せなくならないようにするため。
 // 大きい音量で鳴っていた時間の方が長いとき (大きい音源が短い間だけ元の音量に戻ることを繰り返すときなど) は、
-// 大きい音量をタブの音量として扱い、戻すたびに補正を上げ下げし続けないよう捨てる。
+// 大きい音量をタブの音量として扱い、戻すたびに補正を上げ下げし続けないよう捨てる。そのとき 2 つの遅い平均が
+// どちらも覚えた値 + config.catchUpEnterDb 以下なら (戻した後にまだ上がっていなければ)、discardedAsLouder を
+// true にする。呼び出し側は次に大きくなる向きの追従モードに入る 1 回を元の音量への戻りとして扱い、戻したばかりの
+// 遅い平均 (元の音量) を新しい値として覚え直さない。
 const ageLevelsBeforeRise = (
   state: TabLoudnessState,
   silenceDtSec: number,
   config: MixerConfig,
-): LevelsBeforeRise | null => {
+): AgedLevelsBeforeRise => {
   const before = state.levelsBeforeRise;
-  if (before === null) return null;
+  if (before === null) return { levelsBeforeRise: null, discardedAsLouder: false };
   const raised = isRaisedAboveLevelsBeforeRise(state, before, config);
   const elapsedSec = before.elapsedSec + silenceDtSec;
   const raisedSec = before.raisedSec + (raised ? silenceDtSec : 0);
-  const keepsAfterMemorySec = raised && raisedSec <= elapsedSec / 2;
-  if (elapsedSec > config.levelsBeforeRiseMemorySec && !keepsAfterMemorySec) return null;
-  return { ...before, elapsedSec, raisedSec };
+  const louderLonger = raisedSec > elapsedSec / 2;
+  if (elapsedSec > config.levelsBeforeRiseMemorySec && (!raised || louderLonger)) {
+    const slowNearBefore =
+      state.loudnessDb !== null
+      && state.inputLoudnessDb !== null
+      && state.loudnessDb <= before.loudnessDb + config.catchUpEnterDb
+      && state.inputLoudnessDb <= before.inputLoudnessDb + config.catchUpEnterDb;
+    return { levelsBeforeRise: null, discardedAsLouder: louderLonger && slowNearBefore };
+  }
+  return { levelsBeforeRise: { ...before, elapsedSec, raisedSec }, discardedAsLouder: false };
 };
 
 // 更新後の速い平均 fastDb が、覚えた値 beforeDb の近くまで下がったか。遅い平均 slowDb が覚えた値から
