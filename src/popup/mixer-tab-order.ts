@@ -4,13 +4,6 @@ import {
   type MixerActivityConfig,
 } from '@/shared/mixer-activity';
 
-export type ArrangedMixerTabs<T> = {
-  // 一覧に表示するタブ (表示順)
-  visibleTabs: T[];
-  // 休止中のため表示しないタブの数
-  hiddenCount: number;
-};
-
 // タブごとの完全な無音の秒数。値が null、またはタブが Map に無いときは秒数が分からないものとして扱う。
 export type FullSilenceSecByTabId = ReadonlyMap<number, { fullSilenceSec: number | null }>;
 
@@ -26,7 +19,7 @@ const rankOf = (
   return fullSilenceSec < config.recentSoundSec ? 0 : fullSilenceSec;
 };
 
-// ミキサーの一覧に表示するタブを選び、表示順に並べる。
+// ミキサーの一覧に表示するタブを選び、表示順に並べた配列を返す。
 // - 完全な無音の秒数が分かっていて、休止中 (isMixerTabInactive) のタブは表示しない。
 //   popup を開いているタブ (currentTabId) も同じ
 // - 表示するタブのうち、popup を開いているタブを先頭にする
@@ -43,21 +36,17 @@ export const arrangeMixerTabs = <T extends { tabId: number }>(
   currentTabId: number | null,
   fullSilenceSecByTabId: FullSilenceSecByTabId,
   config: MixerActivityConfig = MIXER_ACTIVITY_CONFIG,
-): ArrangedMixerTabs<T> => {
+): T[] => {
   // 並べ替えの順位。小さいほど上に置く
   const ranked: { tab: T; rank: number }[] = [];
-  let hiddenCount = 0;
   for (const tab of tabs) {
     const fullSilenceSec = fullSilenceSecByTabId.get(tab.tabId)?.fullSilenceSec ?? null;
-    if (fullSilenceSec !== null && isMixerTabInactive(fullSilenceSec, config)) {
-      hiddenCount += 1;
-      continue;
-    }
+    if (fullSilenceSec !== null && isMixerTabInactive(fullSilenceSec, config)) continue;
     ranked.push({ tab, rank: rankOf(tab.tabId === currentTabId, fullSilenceSec, config) });
   }
   ranked.sort((a, b) => {
     if (a.rank !== b.rank) return a.rank < b.rank ? -1 : 1;
     return a.tab.tabId - b.tab.tabId;
   });
-  return { visibleTabs: ranked.map(({ tab }) => tab), hiddenCount };
+  return ranked.map(({ tab }) => tab);
 };

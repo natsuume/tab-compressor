@@ -42,13 +42,10 @@ const MixerTabListSkeleton = () => (
   </div>
 );
 
-const hiddenTabsText = (hiddenCount: number): string =>
-  `1 分以上音が出ていない ${String(hiddenCount)} 個のタブを非表示にしています`;
-
 // 一覧の読み込み中・エラー・空のときは、行 1 つ分の高さの枠に表示してレイアウトを跳ねさせない。
 // 表示するタブと並び順は arrangeMixerTabs で決める (1 分以上完全に無音のタブは表示しない)。
 // 決める材料が揃うまでは読み込み中の表示にし、行が一度出てから消えたり、後から先頭に移ったりしないようにする。
-// 非表示にしたタブがあれば、その数を一覧の下に表示する (全タブが非表示なら一覧の代わりに表示する)。
+// 全タブが非表示のときは、何も書かない行 1 つ分の枠だけを置く。
 const MixerTabList = ({
   status,
   tabs,
@@ -66,25 +63,20 @@ const MixerTabList = ({
   }
   if (!isRowOrderReady) return <MixerTabListSkeleton />;
 
-  const { visibleTabs, hiddenCount } = arrangeMixerTabs(tabs, currentTabId, meters);
-  if (visibleTabs.length === 0) {
-    return <p className="mixer-panel__placeholder">{hiddenTabsText(hiddenCount)}</p>;
-  }
+  const visibleTabs = arrangeMixerTabs(tabs, currentTabId, meters);
+  if (visibleTabs.length === 0) return <div className="mixer-panel__placeholder" />;
   return (
-    <>
-      <ul className="mixer-panel__rows">
-        {visibleTabs.map((tab) => (
-          <MixerTabRow
-            key={tab.tabId}
-            tab={tab}
-            isCurrent={tab.tabId === currentTabId}
-            meter={meters.get(tab.tabId)}
-            onOffsetChange={(offsetDb) => onOffsetChange(tab.tabId, offsetDb)}
-          />
-        ))}
-      </ul>
-      {hiddenCount > 0 && <p className="mixer-panel__note">{hiddenTabsText(hiddenCount)}</p>}
-    </>
+    <ul className="mixer-panel__rows">
+      {visibleTabs.map((tab) => (
+        <MixerTabRow
+          key={tab.tabId}
+          tab={tab}
+          isCurrent={tab.tabId === currentTabId}
+          meter={meters.get(tab.tabId)}
+          onOffsetChange={(offsetDb) => onOffsetChange(tab.tabId, offsetDb)}
+        />
+      ))}
+    </ul>
   );
 };
 

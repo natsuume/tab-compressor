@@ -464,13 +464,6 @@ h3 {
   background: var(--color-surface-inset);
 }
 
-/* 一覧の下に出す、非表示にしたタブの数。一覧の最後の要素なので、出し入れしても上の行は動かない。 */
-.mixer-panel__note {
-  margin: 0;
-  font-size: 11px;
-  color: var(--color-text-mute);
-}
-
 .mixer-panel__rows {
   list-style: none;
   margin: 0;
