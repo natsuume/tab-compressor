@@ -57,16 +57,19 @@ const BYPASS_RESULT: MixerTickResult = { mixerAutoDb: null, mixerGainDb: null, f
 //    戻し、下げていた補正は計測し直した音量で決め直すまで残す。
 //    音が戻ってから、音量を計測したブロックが合わせて 20 秒になるまでは、2 で補正を上げる向きに進めない
 //    (stepRiseHoldSec)
-// 1. コンプレッサー ON の各タブで、揃える音量 (バランス基準の音量) の平均を更新する
+// 1. コンプレッサー ON の各タブで、揃える音量 (バランス基準の音量) の平均を更新する (stepTabLoudness)。
+//    今の自動補正を渡し、大きくなる向きの追従モードに入るときに、大きな音の後に戻す先の補正として覚えさせる
 // 2. 自動追従 ON なら、各タブの自動補正を目標の音量に向けて 1 tick 分進める (stepAutoBalanceGain)。
-//    補正はタブごとに独立して決まり、他のタブの音量には依らない
+//    補正はタブごとに独立して決まり、他のタブの音量には依らない。1 で大きな音の後に遅い平均を戻した tick は、
+//    覚えた補正 (revertToGainDb) まですぐに上げる
 // 3. ON の各タブで、自動補正 (自動追従 ON のとき) + 手動オフセットを mixerGain に毎 tick 反映する
 // 4. bypass のタブは自動補正を計算せず、表示用の値は null にする。ただし mixerGain は経路に無くても
 //    手動オフセットだけの値に毎 tick 保つ。ON に戻したとき (自動補正は 0 から始め直す) に、
 //    GainNode が古い補正の値から時定数をかけて移る間だけ意図しない音量になるのを防ぐため
 // 自動追従 OFF の間も 1 は続け、ON に戻したときにすぐ補正を始められるようにする。2 は行わず、
 // 自動補正を 0 dB に保つ。OFF の間も補正を進めておくと、ON にした時点で溜まった正の補正が
-// 上げる向きの速さの上限を経ずに掛かるため。
+// 上げる向きの速さの上限を経ずに掛かるため。同じ理由で、OFF の間は 1 で覚えた大きくなる前の値
+// (levelsBeforeRise) を捨てる。OFF の前に覚えた補正を、ON に戻した直後の大きな音の後に戻さないため。
 // dtSec は平均の更新と補正の上げる速さに使う経過秒、silenceDtSec は無音が続いた時間 (完全な無音の秒数を
 // 含む) を数えるための経過秒 (処理ループが dtSec より大きい上限で抑えた実際の経過秒)。
 export const runMixerTick = (
@@ -96,7 +99,11 @@ export const runMixerTick = (
       balanceLevelDb,
       dtSec,
       silenceDtSec,
+      autoBalanceGainDb: entry.autoBalanceGainDb,
     });
+    if (!autoBalance && entry.loudnessState.levelsBeforeRise !== null) {
+      entry.loudnessState = { ...entry.loudnessState, levelsBeforeRise: null };
+    }
     const sounding = isTabSounding(entry.loudnessState);
     // このブロックで音量を計測したか (ゲート以上で、バランス基準の音量を計測でき、計測済みのタブ)。
     const measured =
@@ -117,6 +124,7 @@ export const runMixerTick = (
         targetLevelDb,
         dtSec,
         riseHeld: entry.riseHoldSec > 0,
+        revertToGainDb: entry.loudnessState.revertToGainDb,
       })
       : 0;
     const mixerGainDb = computeMixerGainDb(
