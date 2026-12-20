@@ -1,17 +1,16 @@
 import { isMsg, OFFSCREEN_NO_GRAPH_ERROR, OFFSCREEN_TARGET } from '@/shared/messages';
-import { normalizeCompressorParams } from '@/shared/compressor-params';
+import { normalizeMasterSettings } from '@/shared/master-settings';
 import { normalizeMixerSettings } from '@/shared/mixer-settings';
-import { normalizeMixerOffsetDb } from '@/shared/tab-mixer';
+import { normalizeMixerRatioPercent } from '@/shared/tab-mixer';
 import {
+  applyMasterSettings,
+  applyMixerSettings,
+  hasTab,
   removeTab,
   resetTabMixer,
   setStreamForTab,
-  setTabEnabled,
-  setTabMixerOffset,
-  stopMonitoringTab,
-  updateTabParams,
+  setTabMixerRatio,
 } from './graph-registry';
-import { applyMixerSettings } from './mixer-controller';
 import { startProcessingLoop } from './processing-loop';
 
 type TargetedEnvelope = { target?: unknown };
@@ -29,32 +28,27 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
 
   const handle = async (): Promise<{ ok: boolean; error?: string }> => {
     try {
-      // 受け取った params とミキサーのオフセット・設定は、使う前に正規化する。保存済みの
-      // TabState などにフィールドが無い場合でも、補完値で処理できるようにするため。
       switch (raw.type) {
         case 'SET_STREAM':
+          applyMasterSettings(normalizeMasterSettings(raw.master));
+          applyMixerSettings(normalizeMixerSettings(raw.mixerSettings));
           await setStreamForTab(
             raw.tabId,
             raw.streamId,
-            normalizeCompressorParams(raw.params),
-            raw.enabled,
-            normalizeMixerOffsetDb(raw.mixer.offsetDb),
+            normalizeMixerRatioPercent(raw.ratioPercent),
           );
-          applyMixerSettings(normalizeMixerSettings(raw.mixer.settings));
           startProcessingLoop();
           return { ok: true };
-        case 'SET_ENABLED':
-          if (!setTabEnabled(raw.tabId, raw.enabled, normalizeCompressorParams(raw.params))) {
+        case 'SET_MASTER_SETTINGS':
+          applyMasterSettings(normalizeMasterSettings(raw.settings));
+          return { ok: true };
+        case 'PROBE_TAB_GRAPH':
+          if (!hasTab(raw.tabId)) {
             return { ok: false, error: OFFSCREEN_NO_GRAPH_ERROR };
           }
           return { ok: true };
-        case 'UPDATE_PARAMS':
-          if (!updateTabParams(raw.tabId, normalizeCompressorParams(raw.params))) {
-            return { ok: false, error: OFFSCREEN_NO_GRAPH_ERROR };
-          }
-          return { ok: true };
-        case 'UPDATE_MIXER_OFFSET':
-          if (!setTabMixerOffset(raw.tabId, normalizeMixerOffsetDb(raw.offsetDb))) {
+        case 'UPDATE_MIXER_RATIO':
+          if (!setTabMixerRatio(raw.tabId, normalizeMixerRatioPercent(raw.ratioPercent))) {
             return { ok: false, error: OFFSCREEN_NO_GRAPH_ERROR };
           }
           return { ok: true };
@@ -65,9 +59,6 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
           if (!resetTabMixer(raw.tabId)) {
             return { ok: false, error: OFFSCREEN_NO_GRAPH_ERROR };
           }
-          return { ok: true };
-        case 'STOP_MONITOR':
-          stopMonitoringTab(raw.tabId);
           return { ok: true };
         case 'DESTROY_GRAPH':
           removeTab(raw.tabId);

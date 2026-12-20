@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
-  computeMixerGainDb,
+  computeChannelLinearGain,
+  computeMultiTabAllocationTargetDb,
   estimateBalanceLevelDb,
   INITIAL_TAB_LOUDNESS_STATE,
   isTabSounding,
   MIXER_CONFIG,
   stepAutoBalanceGain,
+  stepEffectiveOtherWeightSquare,
   stepTabLoudness,
   type AutoBalanceGainInput,
   type LevelsBeforeRise,
@@ -112,23 +114,23 @@ describe('stepTabLoudness', () => {
     expect(next.elapsedSec).toBeCloseTo(MIXER_CONFIG.warmupSec + 0.1);
   });
 
-  it('初期化から warm-up (0.2 秒) 未満のブロックは、ゲート以上でも平均に使わない', () => {
+  it('初期化から warm-up (0.06 秒) 未満のブロックは、ゲート以上でも平均に使わない', () => {
     const next = stepTabLoudness(INITIAL_TAB_LOUDNESS_STATE, {
       inputDb: -20,
       balanceLevelDb: -90,
-      dtSec: 0.1,
+      dtSec: 0.04,
       autoBalanceGainDb: 0,
     });
     expect(next.loudnessDb).toBeNull();
     expect(next.fastLoudnessDb).toBeNull();
     expect(next.silentSec).toBe(Number.POSITIVE_INFINITY);
-    expect(next.elapsedSec).toBeCloseTo(0.1);
+    expect(next.elapsedSec).toBeCloseTo(0.04);
   });
 
   it('warm-up を過ぎた最初のブロックから平均に使う', () => {
     const afterWarmup = stepTabLoudness(
-      { ...INITIAL_TAB_LOUDNESS_STATE, elapsedSec: 0.15 },
-      { inputDb: -20, balanceLevelDb: -24, dtSec: 0.1, autoBalanceGainDb: 0 },
+      { ...INITIAL_TAB_LOUDNESS_STATE, elapsedSec: 0.05 },
+      { inputDb: -20, balanceLevelDb: -24, dtSec: 0.02, autoBalanceGainDb: 0 },
     );
     expect(afterWarmup.loudnessDb).toBe(-24);
   });
@@ -184,9 +186,9 @@ describe('stepTabLoudness', () => {
 
   it('大きい場面で一時停止してから元の音量で再開しても、追従モードに入らず、遅い平均は元の音量のまま', () => {
     let state = settledState(-20);
-    // 0.3 秒間 20 dB 大きくなる (大きくなる向きの追従モードに入り、速い平均が遅い平均より 5 dB を超えて上にある)
-    for (let tick = 0; tick < 9; tick += 1) {
-      state = stepTabLoudness(state, { inputDb: 0, balanceLevelDb: 0, dtSec: TICK_SEC, autoBalanceGainDb: 0 });
+    // 0.1 秒間 30 dB 大きくなる (大きくなる向きの追従モードに入り、速い平均が遅い平均より 5 dB を超えて上にある)
+    for (let tick = 0; tick < 3; tick += 1) {
+      state = stepTabLoudness(state, { inputDb: 10, balanceLevelDb: 10, dtSec: TICK_SEC, autoBalanceGainDb: 0 });
     }
     expect(state.catchUpDirection).toBe('rising');
     const loudnessAtPause = state.loudnessDb ?? Number.NaN;
@@ -225,7 +227,7 @@ describe('stepTabLoudness', () => {
       dtSec: MIXER_CONFIG.loudnessTimeConstantSec,
       autoBalanceGainDb: 0,
     });
-    // 速い平均: -24 + 3 × (1 - e^-10) ≈ -21.00 → 遅い平均 (-24) との差は約 3 dB
+    // 速い平均: -24 + 3 × (1 - e^(-5 / 0.3)) ≈ -21.00 → 遅い平均 (-24) との差は約 3 dB
     expect(next.fastLoudnessDb).toBeCloseTo(-21, 3);
     expect(next.catchUpDirection).toBeNull();
     // 遅い平均: -24 + 3 × (1 - e^-1) ≈ -22.10
@@ -233,7 +235,7 @@ describe('stepTabLoudness', () => {
     expect(next.silentSec).toBe(0);
   });
 
-  it('速い平均と遅い平均の差が追従開始の閾値 (5 dB) を超えたら追従モードになり、遅い平均は速い平均に向けて速い時定数で進む', () => {
+  it('速い平均と遅い平均の差が追従開始の閾値 (5 dB) を超えたら追従モードになり、遅い平均は速い平均に向けて追従の時定数で進む', () => {
     const next = stepTabLoudness(settledState(-30), {
       inputDb: -20,
       balanceLevelDb: -20,
@@ -243,53 +245,54 @@ describe('stepTabLoudness', () => {
     // 速い平均: -30 + 10 × (1 - e^-1) ≈ -23.68 → 遅い平均 (-30) との差は約 6.3 dB
     expect(next.fastLoudnessDb).toBeCloseTo(-23.68, 2);
     expect(next.catchUpDirection).toBe('rising');
-    // 遅い平均: -30 + (-23.68 + 30) × (1 - e^-1) ≈ -26.00
-    expect(next.loudnessDb).toBeCloseTo(-26.0, 2);
+    // 遅い平均: -30 + (-23.68 + 30) × (1 - e^(-0.2 / 0.12)) ≈ -24.87
+    expect(next.loudnessDb).toBeCloseTo(-24.87, 2);
   });
 
   it('追従モード中は、遅い平均をブロックの音量ではなく速い平均に向けて更新する', () => {
     const state = settledState(-24, { fastLoudnessDb: -20, catchUpDirection: 'rising' });
     const next = stepTabLoudness(state, { inputDb: INPUT_DB, balanceLevelDb: -26, dtSec: TICK_SEC, autoBalanceGainDb: 0 });
     const fastWeight = 1 - Math.exp(-TICK_SEC / MIXER_CONFIG.fastLoudnessTimeConstantSec);
-    // 速い平均 (-20 → 約 -20.39) はまだ遅い平均より大きいので、rising の追従モードは続く
+    const catchUpWeight = 1 - Math.exp(-TICK_SEC / MIXER_CONFIG.catchUpTimeConstantSec);
+    // 速い平均 (-20 → 約 -20.92) はまだ遅い平均より大きいので、rising の追従モードは続く
     const expectedFast = -20 + (-26 + 20) * fastWeight;
     expect(next.fastLoudnessDb).toBeCloseTo(expectedFast, 6);
     expect(next.catchUpDirection).toBe('rising');
     // 遅い平均は、ブロックの音量 (-26) ではなく速い平均に向けて進む (下がらない)
-    expect(next.loudnessDb).toBeCloseTo(-24 + (expectedFast + 24) * fastWeight, 6);
+    expect(next.loudnessDb).toBeCloseTo(-24 + (expectedFast + 24) * catchUpWeight, 6);
   });
 
-  it('追従モード中は、差が終了の閾値 (0.5 dB) 以上の間は追従モードを続ける', () => {
+  it('追従モード中は、差が終了の閾値 (0.3 dB) 以上の間は追従モードを続ける', () => {
     const state = settledState(-22, { fastLoudnessDb: -20, catchUpDirection: 'rising' });
     const next = stepTabLoudness(state, { inputDb: -20, balanceLevelDb: -20, dtSec: TICK_SEC, autoBalanceGainDb: 0 });
     expect(next.catchUpDirection).toBe('rising');
-    // -22 + 2 × (1 - e^(-(1/30) / 0.5)) ≈ -21.87
-    expect(next.loudnessDb).toBeCloseTo(-21.87, 2);
+    // -22 + 2 × (1 - e^(-(1/30) / 0.18)) ≈ -21.66
+    expect(next.loudnessDb).toBeCloseTo(-21.66, 2);
   });
 
-  it('追従モード中に差が終了の閾値 (0.5 dB) 未満に戻ったら、追従モードを終えて遅い時定数に戻る', () => {
-    const state = settledState(-20.3, { fastLoudnessDb: -20, catchUpDirection: 'rising' });
+  it('追従モード中に差が終了の閾値 (0.3 dB) 未満に戻ったら、追従モードを終えて遅い時定数に戻る', () => {
+    const state = settledState(-20.2, { fastLoudnessDb: -20, catchUpDirection: 'rising' });
     const next = stepTabLoudness(state, { inputDb: -20, balanceLevelDb: -20, dtSec: TICK_SEC, autoBalanceGainDb: 0 });
     expect(next.catchUpDirection).toBeNull();
-    // 遅い時定数 (5 秒) で 1 tick 分進む
+    // 遅い時定数 (3 秒) で 1 tick 分進む
     const expected =
-      -20.3 + 0.3 * (1 - Math.exp(-TICK_SEC / MIXER_CONFIG.loudnessTimeConstantSec));
+      -20.2 + 0.2 * (1 - Math.exp(-TICK_SEC / MIXER_CONFIG.loudnessTimeConstantSec));
     expect(next.loudnessDb).toBeCloseTo(expected, 6);
   });
 
-  it('音量が 10 dB 大きくなったら、2 秒以内に遅い平均が 1 dB 以内まで追いつく', () => {
-    expect(secondsUntilSettled(settledState(-30), -20, 1, 2)).toBeLessThanOrEqual(2);
+  it('音量が 10 dB 大きくなったら、1.1 秒以内に遅い平均が 1 dB 以内まで追いつく', () => {
+    expect(secondsUntilSettled(settledState(-30), -20, 1, 1.1)).toBeLessThanOrEqual(1.1);
   });
 
-  it('音量が 10 dB 小さくなったときは、保留 (20 秒) の後に追従モードに入り、その 2 秒以内に遅い平均が 1 dB 以内まで追いつく', () => {
-    expect(HOLD_SEC).toBe(20);
+  it('音量が 10 dB 小さくなったときは、保留 (10 秒) の後に追従モードに入り、その 1.1 秒以内に遅い平均が 1 dB 以内まで追いつく', () => {
+    expect(HOLD_SEC).toBe(10);
     expect(secondsUntilSettled(settledState(-20), -30, 1, HOLD_SEC)).toBe(Number.POSITIVE_INFINITY);
-    expect(secondsUntilSettled(settledState(-20), -30, 1, HOLD_SEC + 2)).toBeLessThanOrEqual(
-      HOLD_SEC + 2,
+    expect(secondsUntilSettled(settledState(-20), -30, 1, HOLD_SEC + 1.1)).toBeLessThanOrEqual(
+      HOLD_SEC + 1.1,
     );
   });
 
-  it('tick が 1 秒おきに間引かれても、保留の秒数は実際の経過秒 (silenceDtSec) で数え、約 20 秒で追従モードに入る', () => {
+  it('tick が 1 秒おきに間引かれても、保留の秒数は実際の経過秒 (silenceDtSec) で数え、約 10 秒で追従モードに入る', () => {
     // 平均の更新に使う dtSec は 0.5 秒で打ち切られ、silenceDtSec には実際の経過秒 (1 秒) が渡る
     let state = settledState(-20);
     let fallingAtSec = Number.POSITIVE_INFINITY;
@@ -305,8 +308,8 @@ describe('stepTabLoudness', () => {
     expect(fallingAtSec).toBeLessThanOrEqual(HOLD_SEC + 1);
   });
 
-  it('BGM だけが鳴る 18 秒の静かな区間 (15 dB 小さい) では、遅い平均を下げない', () => {
-    const quiet = feedLevel(settledState(-20), -35, 18);
+  it('BGM だけが鳴る 9 秒の静かな区間 (15 dB 小さい) では、遅い平均を下げない', () => {
+    const quiet = feedLevel(settledState(-20), -35, 9);
     expect(quiet.catchUpDirection).toBeNull();
     expect(quiet.dropPendingSec).toBeGreaterThan(0);
     expect(quiet.loudnessDb ?? Number.NaN).toBeGreaterThan(-21);
@@ -442,16 +445,16 @@ describe('stepTabLoudness', () => {
     // 入力の速い平均: -30 + 10 × (1 - e^-1) ≈ -23.68 → 入力の遅い平均 (-30) との差は約 6.3 dB
     expect(next.fastInputLoudnessDb).toBeCloseTo(-23.68, 2);
     expect(next.catchUpDirection).toBe('rising');
-    // バランス基準の遅い平均は、速い平均 (-24 + 4 × (1 - e^-1) ≈ -21.47) に向けて速い時定数で進む:
-    // -24 + (-21.47 + 24) × (1 - e^-1) ≈ -22.40
+    // バランス基準の遅い平均は、速い平均 (-24 + 4 × (1 - e^-1) ≈ -21.47) に向けて追従の時定数で進む:
+    // -24 + (-21.47 + 24) × (1 - e^(-0.2 / 0.12)) ≈ -21.95
     expect(next.fastLoudnessDb).toBeCloseTo(-21.47, 2);
-    expect(next.loudnessDb).toBeCloseTo(-22.4, 2);
-    // 入力の遅い平均も、速い平均 (-23.68) に向けて進む: -30 + 6.32 × (1 - e^-1) ≈ -26.00
-    expect(next.inputLoudnessDb).toBeCloseTo(-26.0, 2);
+    expect(next.loudnessDb).toBeCloseTo(-21.95, 2);
+    // 入力の遅い平均も、速い平均 (-23.68) に向けて進む: -30 + 6.32 × (1 - e^(-0.2 / 0.12)) ≈ -24.87
+    expect(next.inputLoudnessDb).toBeCloseTo(-24.87, 2);
   });
 
-  it('音量が 20 dB 変わったときも、2.5 秒以内に遅い平均が 1 dB 以内まで追いつく (追いつく前に追従モードを抜けない)', () => {
-    expect(secondsUntilSettled(settledState(-40), -20, 1, 2.5)).toBeLessThanOrEqual(2.5);
+  it('音量が 20 dB 変わったときも、1.3 秒以内に遅い平均が 1 dB 以内まで追いつく (追いつく前に追従モードを抜けない)', () => {
+    expect(secondsUntilSettled(settledState(-40), -20, 1, 1.3)).toBeLessThanOrEqual(1.3);
   });
 
   it('追従開始の閾値以下の変化 (4 dB) では追従モードにならず、遅い時定数のまま進む', () => {
@@ -491,6 +494,8 @@ describe('stepTabLoudness: 大きくなる向きの追従モードに入る直�
     autoBalanceGainDb: 8,
     elapsedSec: 3,
     raisedSec: 1,
+    returnHoldSec: 0,
+    sinceRevertSec: 0,
     awaitingRevert: true,
   };
 
@@ -530,6 +535,8 @@ describe('stepTabLoudness: 大きくなる向きの追従モードに入る直�
       autoBalanceGainDb: 6,
       elapsedSec: 0,
       raisedSec: 0,
+      returnHoldSec: 0,
+      sinceRevertSec: 0,
       awaitingRevert: true,
     });
     expect(next.revertToGainDb).toBeNull();
@@ -549,7 +556,7 @@ describe('stepTabLoudness: 大きくなる向きの追従モードに入る直�
     expect(next.sinceRiseSec).toBe(0);
   });
 
-  it('小さくなる向きの追従モードに入った tick に、大きくなる向きの追従モードに入ってから 30 秒を超えていれば nextRiseIsReturn を true にする (30 秒以内なら変えない)', () => {
+  it('小さくなる向きの追従モードに入った tick に、大きくなる向きの追従モードに入ってから 20 秒を超えていれば nextRiseIsReturn を true にする (20 秒以内なら変えない)', () => {
     // 保留の秒数が上限の直前で、速い平均と直近の音量が 10 dB 下にある状態
     const pending = (sinceRiseSec: number): TabLoudnessState =>
       settledState(-20, {
@@ -565,7 +572,7 @@ describe('stepTabLoudness: 大きくなる向きの追従モードに入る直�
     expect(quieted.catchUpDirection).toBe('falling');
     expect(quieted.nextRiseIsReturn).toBe(true);
     const limitSec = MIXER_CONFIG.catchUpDropHoldSec + MEMORY_SEC;
-    expect(limitSec).toBe(30);
+    expect(limitSec).toBe(20);
     const afterLoud = stepTabLoudness(pending(limitSec - 1), measurement);
     expect(afterLoud.catchUpDirection).toBe('falling');
     expect(afterLoud.nextRiseIsReturn).toBe(false);
@@ -596,13 +603,22 @@ describe('stepTabLoudness: 大きくなる向きの追従モードに入る直�
     });
   });
 
-  it('戻し終えた後に大きくなる向きの追従モードに入ったら、経過秒は保ったまま、その直前の 2 つの遅い平均と補正で覚え直す', () => {
-    const next = stepTabLoudness(settledState(-30, { levelsBeforeRise: { ...REMEMBERED, awaitingRevert: false } }), {
-      inputDb: -20,
-      balanceLevelDb: -20,
-      dtSec: MIXER_CONFIG.fastLoudnessTimeConstantSec,
-      autoBalanceGainDb: 6,
-    });
+  it('戻し終えてから minRevertIntervalSec 以上経った後に大きくなる向きの追従モードに入ったら、経過秒は保ったまま、その直前の 2 つの遅い平均と補正で覚え直す', () => {
+    const next = stepTabLoudness(
+      settledState(-30, {
+        levelsBeforeRise: {
+          ...REMEMBERED,
+          sinceRevertSec: MIXER_CONFIG.minRevertIntervalSec,
+          awaitingRevert: false,
+        },
+      }),
+      {
+        inputDb: -20,
+        balanceLevelDb: -20,
+        dtSec: MIXER_CONFIG.fastLoudnessTimeConstantSec,
+        autoBalanceGainDb: 6,
+      },
+    );
     expect(next.catchUpDirection).toBe('rising');
     expect(next.levelsBeforeRise).toEqual({
       loudnessDb: -30,
@@ -610,8 +626,31 @@ describe('stepTabLoudness: 大きくなる向きの追従モードに入る直�
       autoBalanceGainDb: 6,
       elapsedSec: REMEMBERED.elapsedSec + MIXER_CONFIG.fastLoudnessTimeConstantSec,
       raisedSec: REMEMBERED.raisedSec,
+      returnHoldSec: 0,
+      sinceRevertSec: 0,
       awaitingRevert: true,
     });
+  });
+
+  it('戻し終えてから minRevertIntervalSec 未満の短い間隔で再び大きくなったら、覚えた値を捨てて louderReturnSec を設定し発振を止める', () => {
+    const next = stepTabLoudness(
+      settledState(-30, {
+        levelsBeforeRise: {
+          ...REMEMBERED,
+          sinceRevertSec: 0.5,
+          awaitingRevert: false,
+        },
+      }),
+      {
+        inputDb: -20,
+        balanceLevelDb: -20,
+        dtSec: MIXER_CONFIG.fastLoudnessTimeConstantSec,
+        autoBalanceGainDb: 6,
+      },
+    );
+    expect(next.catchUpDirection).toBe('rising');
+    expect(next.levelsBeforeRise).toBeNull();
+    expect(next.louderReturnSec).toBe(MEMORY_SEC);
   });
 
   it('覚えてからの経過秒は、音が出ている tick でも出ていない tick でも silenceDtSec で数える', () => {
@@ -780,7 +819,10 @@ describe('stepTabLoudness: 大きくなる向きの追従モードに入る直�
     const next = stepTabLoudness(state, { inputDb: -22, balanceLevelDb: -32, dtSec: TICK_SEC, autoBalanceGainDb: 0 });
     expect(next.revertToGainDb).toBeNull();
     const armed = stepTabLoudness(
-      { ...state, levelsBeforeRise: REMEMBERED },
+      {
+        ...state,
+        levelsBeforeRise: { ...REMEMBERED, returnHoldSec: MIXER_CONFIG.revertHoldSec },
+      },
       { inputDb: -22, balanceLevelDb: -32, dtSec: TICK_SEC, autoBalanceGainDb: 0 },
     );
     expect(armed.revertToGainDb).toBe(REMEMBERED.autoBalanceGainDb);
@@ -863,8 +905,8 @@ describe('stepAutoBalanceGain', () => {
   });
   const riseDbPerTick = MIXER_CONFIG.autoGainRiseDbPerSec * TICK_SEC;
 
-  it('上げる速さの上限は 1 秒あたり 0.5 dB', () => {
-    expect(MIXER_CONFIG.autoGainRiseDbPerSec).toBe(0.5);
+  it('上げる速さの上限は 1 秒あたり 1 dB', () => {
+    expect(MIXER_CONFIG.autoGainRiseDbPerSec).toBe(1);
   });
 
   it('目標の補正 (目標の音量 - 音量) が今の補正以下なら、すぐに目標の補正にする', () => {
@@ -875,19 +917,19 @@ describe('stepAutoBalanceGain', () => {
   it('目標の補正が今の補正より大きければ、1 秒あたり上限の速さまでしか上げない', () => {
     // 目標の補正は -24 - (-30) = +6 dB
     expect(stepAutoBalanceGain(soundingInput({ loudnessDb: -30 }))).toBeCloseTo(riseDbPerTick, 9);
-    expect(stepAutoBalanceGain(soundingInput({ loudnessDb: -30, gainDb: 2, dtSec: 1 }))).toBeCloseTo(2.5, 9);
+    expect(stepAutoBalanceGain(soundingInput({ loudnessDb: -30, gainDb: 2, dtSec: 1 }))).toBeCloseTo(3, 9);
   });
 
   it('上げる途中で目標の補正に届いたら、目標の補正で止める (追い越さない)', () => {
     expect(stepAutoBalanceGain(soundingInput({ loudnessDb: -30, gainDb: 5.9, dtSec: 1 }))).toBe(6);
   });
 
-  it('目標の補正は上限・下限 (±12 dB) に収める', () => {
-    // 目標の補正は -24 - (-50) = +26 dB → +12 dB
-    expect(stepAutoBalanceGain(soundingInput({ loudnessDb: -50, gainDb: 11.9, dtSec: 1 })))
+  it('目標の補正は上限 (+6 dB)・下限 (-24 dB) に収める', () => {
+    // 目標の補正は -24 - (-50) = +26 dB → +6 dB (過剰な増幅を防ぐ)
+    expect(stepAutoBalanceGain(soundingInput({ loudnessDb: -50, gainDb: 5.9, dtSec: 1 })))
       .toBe(MIXER_CONFIG.maxAutoGainDb);
-    // 目標の補正は -24 - 0 = -24 dB → -12 dB
-    expect(stepAutoBalanceGain(soundingInput({ loudnessDb: 0 }))).toBe(MIXER_CONFIG.minAutoGainDb);
+    // 目標の補正は -24 - 10 = -34 dB → -24 dB
+    expect(stepAutoBalanceGain(soundingInput({ loudnessDb: 10 }))).toBe(MIXER_CONFIG.minAutoGainDb);
   });
 
   it('riseHeld が true なら、目標の補正が今の補正より大きくても上げない', () => {
@@ -984,27 +1026,28 @@ const simulateAutoBalance = (
 };
 
 describe('自動補正の追従 (音量の計測と組み合わせた試算)', () => {
-  it('音量が 10 dB 大きくなったら、2.5 秒以内に補正が -9 dB 以下まで下がる', () => {
-    const trace = simulateAutoBalance({ state: settledAt(-20), gainDb: 0 }, -20, () => -10, 5);
+  it('音量が 10 dB 大きくなったら、1.1 秒以内に補正が -9 dB 以下まで下がる', () => {
+    const trace = simulateAutoBalance({ state: settledAt(-20), gainDb: 0 }, -20, () => -10, 2);
     const reached = trace.find((point) => point.gainDb <= -9);
-    expect(reached?.sec ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(2.5);
+    expect(reached?.sec ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(1.1);
   });
 
-  it('音量が 10 dB 小さくなったまま続くと、補正は上限の速さを超えずに上がり、保留の秒数 + 25 秒後には +10 dB に届く', () => {
+  it('音量が 10 dB 小さくなったまま続くと、補正は上限の速さを超えずに上がり、最大ブースト上限 (+6 dB) で止まる', () => {
     const trace = simulateAutoBalance(
       { state: settledAt(-20), gainDb: 0 },
       -20,
       () => -30,
-      MIXER_CONFIG.catchUpDropHoldSec + 25,
+      MIXER_CONFIG.catchUpDropHoldSec + 8,
     );
     let previousDb = 0;
     for (const point of trace) {
       expect(point.gainDb - previousDb).toBeLessThanOrEqual(
         MIXER_CONFIG.autoGainRiseDbPerSec * TICK_SEC + 1e-9,
       );
+      expect(point.gainDb).toBeLessThanOrEqual(MIXER_CONFIG.maxAutoGainDb);
       previousDb = point.gainDb;
     }
-    expect(trace[trace.length - 1].gainDb).toBeGreaterThan(9.9);
+    expect(trace[trace.length - 1].gainDb).toBe(MIXER_CONFIG.maxAutoGainDb);
   });
 
   it('5 秒の静かな区間 (15 dB 小さい) の後に元の音量へ戻っても、補正は 3 dB を超えない', () => {
@@ -1021,10 +1064,10 @@ describe('自動補正の追従 (音量の計測と組み合わせた試算)', (
   });
 
   it('正の補正のまま一時停止すると、音が出ていないとみなした時点で 0 dB に戻し、大きい音で再開しても補正は 1 dB を超えない', () => {
-    // 音量 -30 dB・目標の音量 -20 dB で +10 dB の補正が掛かっているタブを、4 秒間一時停止してから
-    // 15 dB 大きい音 (-15 dB) で再開する
+    // 音量 -26 dB・目標の音量 -20 dB で +6 dB の補正が掛かっているタブを、4 秒間一時停止してから
+    // 11 dB 大きい音 (-15 dB) で再開する
     const trace = simulateAutoBalance(
-      { state: settledAt(-30), gainDb: 10 },
+      { state: settledAt(-26), gainDb: 6 },
       -20,
       (sec) => (sec < 4 ? null : -15),
       7,
@@ -1037,19 +1080,19 @@ describe('自動補正の追従 (音量の計測と組み合わせた試算)', (
   });
 
   it('正の補正のまま一時停止して同じ音量で再開すると、補正は 0 dB から上限の速さで上げ直す', () => {
-    // 音量 -30 dB・目標の音量 -20 dB で +10 dB の補正が掛かっているタブを、4 秒間一時停止してから
-    // 同じ音量で再開する。補正は 0 dB から 1 秒あたり 0.5 dB で上がり、約 20 秒で +10 dB に戻る
+    // 音量 -26 dB・目標の音量 -20 dB で +6 dB の補正が掛かっているタブを、4 秒間一時停止してから
+    // 同じ音量で再開する。補正は 0 dB から 1 秒あたり 1 dB で上がり、約 6 秒で +6 dB に戻る
     const trace = simulateAutoBalance(
-      { state: settledAt(-30), gainDb: 10 },
+      { state: settledAt(-26), gainDb: 6 },
       -20,
-      (sec) => (sec < 4 ? null : -30),
-      30,
+      (sec) => (sec < 4 ? null : -26),
+      12,
     );
     const afterResume = trace.filter((point) => point.sec >= 4);
     expect(afterResume[0].gainDb).toBeLessThanOrEqual(MIXER_CONFIG.autoGainRiseDbPerSec * TICK_SEC + 1e-9);
     const fiveSecondsLater = afterResume.find((point) => point.sec >= 9);
     expect(fiveSecondsLater?.gainDb).toBeCloseTo(5 * MIXER_CONFIG.autoGainRiseDbPerSec, 1);
-    expect(trace[trace.length - 1].gainDb).toBe(10);
+    expect(trace[trace.length - 1].gainDb).toBe(6);
   });
 
   it('未計測の状態から小さい音が来ても、補正は 0 dB から上限の速さで上がる (目標の補正へ飛ばない)', () => {
@@ -1060,7 +1103,7 @@ describe('自動補正の追従 (音量の計測と組み合わせた試算)', (
 
   it('未計測の状態から大きい音が来たら、最初のブロックで補正を下げる', () => {
     const warmedUp = { ...INITIAL_TAB_LOUDNESS_STATE, elapsedSec: MIXER_CONFIG.warmupSec };
-    const trace = simulateAutoBalance({ state: warmedUp, gainDb: 0 }, -20, () => -5, 0.1);
+    const trace = simulateAutoBalance({ state: warmedUp, gainDb: 0 }, -20, () => 10, 0.1);
     expect(trace[0].gainDb).toBe(MIXER_CONFIG.minAutoGainDb);
   });
 });
@@ -1116,25 +1159,25 @@ describe('静かな区間の後の自動補正 (stepTabLoudness と stepAutoBala
     return maxGainDb;
   };
 
-  it('BGM だけが鳴る 18 秒の静かな区間 (15 dB 小さい) の後も、補正の上がりは 1 dB 未満に収まる', () => {
-    // 小さくなったと判定するまでの約 0.2 秒は、遅い平均が通常の時定数で約 0.6 dB 下がる
-    expect(maxGainAfterResume(-45, 18)).toBeLessThan(7);
+  it('BGM だけが鳴る 9 秒の静かな区間 (15 dB 小さい) の後も、補正の上がりは 1 dB 未満に収まる', () => {
+    // 小さくなったと判定するまでの約 0.1 秒は、遅い平均が通常の時定数でわずかに下がる
+    expect(maxGainAfterResume(-45, 9)).toBeLessThan(7);
   });
 
-  it('保留の秒数を超える 30 秒の静かな区間の後は、元の音量に戻った 3 秒後には補正が元の値の 1 dB 以内に戻る', () => {
-    let tab: MixerTab = { state: settledAt(-30), gainDb: 6 };
+  it('保留の秒数を超える 20 秒の静かな区間の後は、元の音量に戻った 1.2 秒後には補正が元の値の 1 dB 以内に戻る', () => {
+    let tab: MixerTab = { state: settledAt(-24), gainDb: 0 };
     const step = (levelDb: number): void => {
       tab = stepMixerTab(tab, levelDb, -24);
     };
-    for (let tick = 0; tick < Math.round(30 / TICK_SEC); tick += 1) step(-45);
-    // 静かな区間の間は補正が上がっている (保留の後に遅い平均が下がるため)
-    expect(tab.gainDb).toBeGreaterThan(8);
+    for (let tick = 0; tick < Math.round(20 / TICK_SEC); tick += 1) step(-39);
+    // 静かな区間の間は補正が上がっている (保留の後に遅い平均が下がり、+6 dB の上限まで上がる)
+    expect(tab.gainDb).toBeGreaterThan(5);
     // 大きくなる向きの追従モードで遅い平均が戻るまでは、補正は静かな区間の間に上げた値に近いまま
-    for (let tick = 0; tick < Math.round(0.5 / TICK_SEC); tick += 1) step(-30);
-    expect(tab.gainDb).toBeGreaterThan(8);
-    for (let tick = 0; tick < Math.round(2.5 / TICK_SEC); tick += 1) step(-30);
-    // 大きすぎる側にも小さすぎる側にもずれず、元の補正 (+6 dB) の 1 dB 以内に戻る
-    expect(Math.abs(tab.gainDb - 6)).toBeLessThan(1);
+    for (let tick = 0; tick < Math.round(0.15 / TICK_SEC); tick += 1) step(-24);
+    expect(tab.gainDb).toBeGreaterThan(5);
+    for (let tick = 0; tick < Math.round(1.05 / TICK_SEC); tick += 1) step(-24);
+    // 大きすぎる側にも小さすぎる側にもずれず、元の補正 (0 dB) の 1 dB 以内に戻る
+    expect(Math.abs(tab.gainDb)).toBeLessThan(1);
   });
 });
 
@@ -1159,24 +1202,22 @@ describe('短い大きな音の後の自動補正 (stepTabLoudness と stepAutoB
     return outside.length === 0 ? 0 : outside[outside.length - 1].sec - loudSec;
   };
 
-  it('1 秒の悲鳴 (20 dB 大きい) の間は補正を下げ、元の音量に戻ってから 1 秒以内に元の補正の 1 dB 以内に戻る', () => {
-    // 現状 (戻さない場合) は、保留の 20 秒と上げる速さの上限で、元の補正より 3 dB 以上低い時間が約 30 秒続いた
+  it('1 秒の悲鳴 (20 dB 大きい) の間は補正を下げ、元の音量に戻ってから 0.8 秒以内に元の補正の 1 dB 以内に戻る', () => {
     const { minGainDuringDb, after } = runLoudBurst(-10, 1, 10);
     expect(minGainDuringDb).toBeLessThan(-6);
-    expect(secondsUntilRecovered(after, 1)).toBeLessThanOrEqual(1);
+    expect(secondsUntilRecovered(after, 1)).toBeLessThanOrEqual(0.8);
   });
 
-  it('0.5 秒の短い大きな音 (20 dB 大きい) で遅い平均が 5 dB 未満しか上がらなくても、元の音量に戻ってから 1 秒以内に元の補正の 1 dB 以内に戻る', () => {
-    // 戻す条件が小さくなる向きの差 (5 dB) だったときは、補正が元より 3 dB 以上低い時間が約 8 秒あった
+  it('0.5 秒の短い大きな音 (20 dB 大きい) でも、元の音量に戻ってから 0.8 秒以内に元の補正の 1 dB 以内に戻る', () => {
     const { minGainDuringDb, after } = runLoudBurst(-10, 0.5, 10);
-    expect(minGainDuringDb).toBeLessThan(3);
-    expect(secondsUntilRecovered(after, 0.5)).toBeLessThanOrEqual(1);
+    expect(minGainDuringDb).toBeLessThan(-3);
+    expect(secondsUntilRecovered(after, 0.5)).toBeLessThanOrEqual(0.8);
   });
 
-  it('4 秒続く大きい音 (15 dB 大きい) の後も、元の音量に戻ってから 1 秒以内に元の補正の 1 dB 以内に戻る', () => {
+  it('4 秒続く大きい音 (15 dB 大きい) の後も、元の音量に戻ってから 0.8 秒以内に元の補正の 1 dB 以内に戻る', () => {
     const { minGainDuringDb, after } = runLoudBurst(-15, 4, 10);
     expect(minGainDuringDb).toBeLessThan(-6);
-    expect(secondsUntilRecovered(after, 4)).toBeLessThanOrEqual(1);
+    expect(secondsUntilRecovered(after, 4)).toBeLessThanOrEqual(0.8);
   });
 
   it('6・9・10 秒おきに 1.5 秒の悲鳴が続いても、悲鳴の合間の後半では補正が元の値の 1 dB 以内にある', () => {
@@ -1211,6 +1252,64 @@ describe('大きい音源が短い間だけ元の音量に戻ることを繰り�
       expect(revertedAtSec.length).toBeGreaterThan(0);
       expect(revertedAtSec.every((sec) => sec <= 12)).toBe(true);
     }
+  });
+
+  it('静かな BGM (-45 dBFS) の上で短い語間 (0.2 秒) を挟んで大きな話し声 (-16 dBFS、0.35 秒) が続くとき、語間ごとに補正を戻して急激に上下動しない', () => {
+    let tab: MixerTab = { state: settledAt(-30), gainDb: 6 };
+    let revertCount = 0;
+    let previousGainDb = tab.gainDb;
+    const steadyGains: number[] = [];
+    for (let tick = 1; tick * TICK_SEC <= 20; tick += 1) {
+      const sec = tick * TICK_SEC;
+      const inWord = sec % 0.55 < 0.35;
+      tab = stepMixerTab(tab, inWord ? -16 : -45, -24);
+      if (tab.state.revertToGainDb !== null) revertCount += 1;
+      // どの tick でも上げる速さの上限 (1 dB/秒) を超えて跳ね戻らない
+      expect(tab.gainDb - previousGainDb).toBeLessThanOrEqual(
+        MIXER_CONFIG.autoGainRiseDbPerSec * TICK_SEC + 1e-9,
+      );
+      previousGainDb = tab.gainDb;
+      if (sec >= 12) steadyGains.push(tab.gainDb);
+    }
+    expect(revertCount).toBe(0);
+    const minGain = Math.min(...steadyGains);
+    const maxGain = Math.max(...steadyGains);
+    expect(maxGain - minGain).toBeLessThan(0.8);
+  });
+
+  it('通常の抑揚がある話し声 (-21 dBFS 0.35 秒と -28 dBFS 0.5 秒の 7 dB 変動) で追従モードや復帰が誤作動して音量が揺れない', () => {
+    let tab: MixerTab = { state: settledAt(-25.1), gainDb: 1.1 };
+    let revertCount = 0;
+    const steadyGains: number[] = [];
+    for (let tick = 1; tick * TICK_SEC <= 15; tick += 1) {
+      const sec = tick * TICK_SEC;
+      const stressed = sec % 0.85 < 0.35;
+      tab = stepMixerTab(tab, stressed ? -21 : -28, -24);
+      if (tab.state.revertToGainDb !== null) revertCount += 1;
+      expect(tab.state.catchUpDirection).toBeNull();
+      if (sec >= 5) steadyGains.push(tab.gainDb);
+    }
+    expect(revertCount).toBe(0);
+    const minGain = Math.min(...steadyGains);
+    const maxGain = Math.max(...steadyGains);
+    expect(maxGain - minGain).toBeLessThan(0.8);
+  });
+
+  it('大きい発話区間 (1.5 秒、-20 dBFS) と深い落ち込み (1 秒、-45 dBFS) を繰り返すときも、最初の 1 回を除いて補正を戻し続けず安定する', () => {
+    let tab: MixerTab = { state: settledAt(-30), gainDb: 6 };
+    const revertedAtSec: number[] = [];
+    const lateGains: number[] = [];
+    for (let tick = 1; tick * TICK_SEC <= 40; tick += 1) {
+      const sec = tick * TICK_SEC;
+      const inSpeech = sec % 2.5 < 1.5;
+      tab = stepMixerTab(tab, inSpeech ? -20 : -45, -24);
+      if (tab.state.revertToGainDb !== null) revertedAtSec.push(sec);
+      if (sec >= 5) lateGains.push(tab.gainDb);
+    }
+    expect(revertedAtSec.length).toBeLessThanOrEqual(1);
+    const minGain = Math.min(...lateGains);
+    const maxGain = Math.max(...lateGains);
+    expect(maxGain - minGain).toBeLessThan(1);
   });
 });
 
@@ -1271,12 +1370,117 @@ describe('音源が静かになった後の大きな音と自動補正 (stepTabL
   });
 });
 
-describe('computeMixerGainDb', () => {
-  it('自動追従 ON なら、自動補正と手動オフセットを足す', () => {
-    expect(computeMixerGainDb(5, -2, true)).toBe(3);
+describe('computeMultiTabAllocationTargetDb / stepEffectiveOtherWeightSquare / computeChannelLinearGain', () => {
+  it('単一タブ再生では既定の中央 (50%) でマスター天井 (1.0) になり、25% に下げれば 0.5 に減衰し、100% に上げてもマスター天井 (1.0) を超えない', () => {
+    expect(computeMultiTabAllocationTargetDb(1, 0)).toBe(0);
+    expect(computeMultiTabAllocationTargetDb(0.5, 0)).toBe(0);
+    expect(computeMultiTabAllocationTargetDb(2, 0)).toBe(0);
+
+    expect(
+      computeChannelLinearGain({
+        ratioPercent: 50,
+        autoBalance: true,
+        autoBalanceGainDb: 0,
+        allocationGainDb: 0,
+      }),
+    ).toBeCloseTo(1, 6);
+    expect(
+      computeChannelLinearGain({
+        ratioPercent: 25,
+        autoBalance: true,
+        autoBalanceGainDb: 0,
+        allocationGainDb: 0,
+      }),
+    ).toBeCloseTo(0.5, 6);
+    expect(
+      computeChannelLinearGain({
+        ratioPercent: 100,
+        autoBalance: true,
+        autoBalanceGainDb: 0,
+        allocationGainDb: 0,
+      }),
+    ).toBeCloseTo(1, 6);
   });
 
-  it('自動追従 OFF なら、手動オフセットだけを返す', () => {
-    expect(computeMixerGainDb(5, -2, false)).toBe(-2);
+  it('2 タブが既定の中央 (50% 同士) で同時再生するときは各タブに -3.01 dB を配分し、合計パワーを 1.0 (マスター天井) に収める', () => {
+    const allocDb = computeMultiTabAllocationTargetDb(1, 1);
+    expect(allocDb).toBeCloseTo(-10 * Math.log10(2), 6);
+    const gain = computeChannelLinearGain({
+      ratioPercent: 50,
+      autoBalance: true,
+      autoBalanceGainDb: 0,
+      allocationGainDb: allocDb,
+    });
+    expect(gain * gain + gain * gain).toBeCloseTo(1, 6);
+  });
+
+  it('他タブを既定 (50%) のまま特定のタブだけを 100% に上げると、そのタブが相対的に大きくなり 2:1 の振幅比で合計パワー 1.0 に正規化する', () => {
+    // 100% (w = 2) と 50% (w = 1): otherSq はそれぞれ 1^2 = 1 と 2^2 = 4
+    const allocRaised = computeMultiTabAllocationTargetDb(2, 1);
+    const allocDefault = computeMultiTabAllocationTargetDb(1, 4);
+
+    const gRaised = computeChannelLinearGain({
+      ratioPercent: 100,
+      autoBalance: true,
+      autoBalanceGainDb: 0,
+      allocationGainDb: allocRaised,
+    });
+    const gDefault = computeChannelLinearGain({
+      ratioPercent: 50,
+      autoBalance: true,
+      autoBalanceGainDb: 0,
+      allocationGainDb: allocDefault,
+    });
+
+    // 50% 同士のとき (1/sqrt(2) ≈ 0.707) より gRaised (2/sqrt(5) ≈ 0.894) が大きくなり、他タブを下げる操作が不要
+    expect(gRaised).toBeGreaterThan(Math.SQRT1_2);
+    expect(gDefault).toBeLessThan(Math.SQRT1_2);
+    expect(gRaised / gDefault).toBeCloseTo(2, 6);
+    expect(gRaised * gRaised + gDefault * gDefault).toBeCloseTo(1, 6);
+  });
+
+  it('比率 0% は自動追従の ON / OFF や補正値に関わらず完全ミュート (線形ゲイン 0) になる', () => {
+    expect(
+      computeChannelLinearGain({
+        ratioPercent: 0,
+        autoBalance: true,
+        autoBalanceGainDb: 6,
+        allocationGainDb: 0,
+      }),
+    ).toBe(0);
+    expect(
+      computeChannelLinearGain({
+        ratioPercent: 0,
+        autoBalance: false,
+        autoBalanceGainDb: 6,
+        allocationGainDb: 0,
+      }),
+    ).toBe(0);
+  });
+
+  it('自動追従 OFF のときも他タブとの比率配分は働き、単体自動補正 (autoBalanceGainDb) だけを無効にする', () => {
+    const allocRaised = computeMultiTabAllocationTargetDb(2, 1);
+    const allocDefault = computeMultiTabAllocationTargetDb(1, 4);
+    const g1 = computeChannelLinearGain({
+      ratioPercent: 100,
+      autoBalance: false,
+      autoBalanceGainDb: -8,
+      allocationGainDb: allocRaised,
+    });
+    const g2 = computeChannelLinearGain({
+      ratioPercent: 50,
+      autoBalance: false,
+      autoBalanceGainDb: 5,
+      allocationGainDb: allocDefault,
+    });
+    expect(g1 / g2).toBeCloseTo(2, 6);
+    expect(g1 * g1 + g2 * g2).toBeCloseTo(1, 6);
+  });
+
+  it('stepEffectiveOtherWeightSquare は他タブ発音・比率上昇に即座に追従し、他タブ停止・比率低下は時定数で滑らかに戻す', () => {
+    expect(stepEffectiveOtherWeightSquare(0, 1, TICK_SEC)).toBe(1);
+    expect(stepEffectiveOtherWeightSquare(1, 4, TICK_SEC)).toBe(4);
+    const decayed = stepEffectiveOtherWeightSquare(1, 0, 0.6, 0.6);
+    expect(decayed).toBeCloseTo(1 / Math.E, 5);
   });
 });

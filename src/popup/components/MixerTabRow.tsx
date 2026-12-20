@@ -1,9 +1,9 @@
 import type { ChangeEvent } from 'react';
 import { DB_FLOOR } from '@/shared/constants';
-import { MIXER_OFFSET_RANGE } from '@/shared/tab-mixer';
+import { MIXER_RATIO_RANGE } from '@/shared/tab-mixer';
 import { formatSignedDb } from '../format-db';
-import type { MeterValues } from '../hooks/useMeterStream';
 import type { MixerTab } from '../hooks/useMixerTabs';
+import type { TabMeterValues } from '../hooks/useTabMeters';
 import { dbToMeterScale } from '../meter-scale';
 
 type MixerTabRowProps = {
@@ -11,21 +11,22 @@ type MixerTabRowProps = {
   // popup を開いているタブか
   isCurrent: boolean;
   // そのタブの最新のメーター値。まだ届いていなければ undefined
-  meter: MeterValues | undefined;
-  onOffsetChange: (offsetDb: number) => void;
+  meter: TabMeterValues | undefined;
+  onRatioChange: (ratioPercent: number) => void;
 };
 
-// ミキサーの一覧の 1 行。5 列 (タイトル / 出力レベル / 自動補正 / オフセットのスライダー / オフセット値) で並ぶ。
+// ミキサーの一覧の 1 行。5 列 (タイトル / 出力レベル / 自動補正 / 比率スライダー / 比率値) で並ぶ。
 // タイトルは 1 行に収まらなければ省略し、全文は title 属性で確認できるようにする。
-export const MixerTabRow = ({ tab, isCurrent, meter, onOffsetChange }: MixerTabRowProps) => {
+export const MixerTabRow = ({ tab, isCurrent, meter, onRatioChange }: MixerTabRowProps) => {
   const displayName = tab.title ?? `タブ ${String(tab.tabId)}`;
   const outputScale = dbToMeterScale(meter?.outRmsDb ?? DB_FLOOR);
   // LevelMeters と同じく、グラデーションはバー全幅に固定して clip-path で表示量を制御する。
   const clipPath = `inset(0 ${String((1 - outputScale) * 100)}% 0 0)`;
+  const ratioText = `${String(tab.ratioPercent)}%`;
 
   const handleChange = (e: ChangeEvent<HTMLInputElement>): void => {
     const next = Number.parseFloat(e.target.value);
-    if (Number.isFinite(next)) onOffsetChange(next);
+    if (Number.isFinite(next)) onRatioChange(next);
   };
 
   return (
@@ -43,15 +44,15 @@ export const MixerTabRow = ({ tab, isCurrent, meter, onOffsetChange }: MixerTabR
       <input
         type="range"
         className="mixer-row__slider"
-        min={MIXER_OFFSET_RANGE.min}
-        max={MIXER_OFFSET_RANGE.max}
-        step={MIXER_OFFSET_RANGE.step}
-        value={tab.offsetDb}
-        aria-label={`${displayName} の音量オフセット`}
-        aria-valuetext={formatSignedDb(tab.offsetDb)}
+        min={MIXER_RATIO_RANGE.min}
+        max={MIXER_RATIO_RANGE.max}
+        step={MIXER_RATIO_RANGE.step}
+        value={tab.ratioPercent}
+        aria-label={`${displayName} の音量比率`}
+        aria-valuetext={ratioText}
         onChange={handleChange}
       />
-      <span className="mixer-row__value">{formatSignedDb(tab.offsetDb)}</span>
+      <span className="mixer-row__value">{ratioText}</span>
     </li>
   );
 };

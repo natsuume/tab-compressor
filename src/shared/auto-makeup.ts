@@ -20,7 +20,7 @@ export type AutoMakeupConfig = {
 };
 
 export const AUTO_MAKEUP_CONFIG: AutoMakeupConfig = {
-  timeConstantSec: 5,
+  timeConstantSec: 2,
   gateDb: -50,
   minGainDb: -12,
   maxGainDb: 12,

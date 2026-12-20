@@ -1,24 +1,27 @@
-// Offscreen から popup へ BroadcastChannel で配信する、タブ 1 つ分のメーター値。
-export type MeterSample = {
-  tabId: number;
+// Offscreen から popup へ BroadcastChannel で配信する、マスターバスと各タブのメーター値。
+
+export type MasterMeterSample = {
   inRmsDb: number;
   inPeakDb: number;
   outRmsDb: number;
   outPeakDb: number;
   reductionDb: number;
-  // 現在の自動ゲイン (dB)。自動 Makeup が動作していない (コンプ OFF / autoMakeup OFF) ときは null
+  // マスターの自動 Makeup ゲイン (dB)。autoMakeup OFF または ON のタブが無いときは null
   autoMakeupDb: number | null;
-  // ミキサーの自動追従による補正 (dB)。自動追従 OFF・bypass 中は null
-  mixerAutoDb: number | null;
-  // mixerGain に掛けている合計 (自動補正 + 手動オフセット、dB)。bypass 中は null
-  mixerGainDb: number | null;
-  // ミキサーが数えている完全な無音 (入力の RMS が -80 dBFS 未満) の秒数。ミキサーの一覧に表示するかと
-  // 並び順に使う (shared/mixer-activity.ts)。bypass 中は null
-  fullSilenceSec: number | null;
 };
 
-// 1 回の配信で送る、計測中の全タブ分のメーター値。
+export type TabMeterSample = {
+  tabId: number;
+  // ミキサーのゲイン・比率を掛けた後 (マスターバスへ入る時点) の RMS レベル (dBFS)
+  outRmsDb: number;
+  // ミキサーの自動追従による補正 (単体の音量補正 + 複数タブ配分、dB)。自動追従 OFF または比率 0% のときは null
+  mixerAutoDb: number | null;
+  // ミキサーが数えている完全な無音 (入力の RMS が -80 dBFS 未満) の秒数。一覧の表示有無と並び順に使う
+  fullSilenceSec: number;
+};
+
 export type MeterBatch = {
   timestamp: number;
-  samples: MeterSample[];
+  master: MasterMeterSample;
+  samples: TabMeterSample[];
 };

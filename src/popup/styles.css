@@ -324,7 +324,7 @@ h3 {
   cursor: not-allowed;
 }
 
-/* Presets セクション内で、上のチップ列 (このタブに適用) と区切り線で分ける。 */
+/* Presets セクション内で、上のマスタープリセットチップ列と区切り線で分ける。 */
 .auto-enable-panel {
   display: flex;
   align-items: center;
@@ -346,32 +346,6 @@ h3 {
 .auto-enable-panel__toggle input {
   margin: 0;
   accent-color: var(--color-accent);
-}
-
-.auto-enable-panel__label {
-  flex-shrink: 0;
-  font-size: 12px;
-  color: var(--color-text-mute);
-}
-
-.auto-enable-panel__select {
-  flex: 0 1 180px;
-  min-width: 0;
-  border: 1px solid var(--color-border);
-  background: var(--color-surface-alt);
-  color: var(--color-text);
-  padding: 4px 6px;
-  border-radius: 4px;
-  font-size: 12px;
-}
-
-.auto-enable-panel__select[aria-invalid='true'] {
-  border-color: var(--color-warn);
-}
-
-.auto-enable-panel__select:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 
 .level-meters {
@@ -476,7 +450,7 @@ h3 {
 /* タイトル列は minmax(0, 1fr) にして、長いタイトルでも列幅を広げず省略表示にする。 */
 .mixer-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 64px 72px 140px 56px;
+  grid-template-columns: minmax(0, 1fr) 64px 76px 140px 56px;
   align-items: center;
   gap: 8px;
   min-height: var(--mixer-row-min-height);
@@ -507,7 +481,7 @@ h3 {
   white-space: nowrap;
 }
 
-/* 「自動 +12.0 dB」が 72px に収まるよう、他の値より 1 段小さい文字にする。 */
+/* 「自動 -24.0 dB」が 76px に収まるよう、他の値より 1 段小さい文字にする。 */
 .mixer-row__auto {
   font-size: 11px;
   font-variant-numeric: tabular-nums;

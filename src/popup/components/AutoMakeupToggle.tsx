@@ -40,7 +40,7 @@ export const AutoMakeupToggle = ({
       </label>
       <span className="parameter-slider__value">{formatSignedDb(autoMakeupDb)}</span>
       <span id={disabledReasonId} className="visually-hidden">
-        コンプレッサーを ON にすると変更できます
+        設定を読み込んでいます
       </span>
     </div>
   );

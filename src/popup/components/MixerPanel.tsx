@@ -5,8 +5,8 @@ import {
   type MixerSettingsInput,
 } from '@/shared/mixer-settings';
 import { useDraftValue } from '../hooks/useDraftValue';
-import type { MeterValues } from '../hooks/useMeterStream';
 import type { MixerTab, MixerTabsStatus } from '../hooks/useMixerTabs';
+import type { TabMeterValues } from '../hooks/useTabMeters';
 import { arrangeMixerTabs } from '../mixer-tab-order';
 import { MixerSettingToggle } from './MixerSettingToggle';
 import { MixerTabRow } from './MixerTabRow';
@@ -17,7 +17,7 @@ type MixerPanelProps = {
   tabs: readonly MixerTab[];
   // popup を開いているタブ。一覧で「このタブ」と示し、先頭に置くために使う
   currentTabId: number | null;
-  meters: ReadonlyMap<number, MeterValues>;
+  meters: ReadonlyMap<number, TabMeterValues>;
   // 一覧に表示するタブと並び順を決める材料 (最初のメーター値と popup を開いているタブの ID) が揃ったか
   isRowOrderReady: boolean;
   settings: MixerSettings;
@@ -27,12 +27,12 @@ type MixerPanelProps = {
   isSettingsSaveReflected: boolean;
   // 変えた項目だけを渡す
   onSettingsChange: (patch: Partial<MixerSettingsInput>) => void;
-  onOffsetChange: (tabId: number, offsetDb: number) => void;
+  onRatioChange: (tabId: number, ratioPercent: number) => void;
 };
 
 type MixerTabListProps = Pick<
   MixerPanelProps,
-  'status' | 'tabs' | 'currentTabId' | 'meters' | 'isRowOrderReady' | 'onOffsetChange'
+  'status' | 'tabs' | 'currentTabId' | 'meters' | 'isRowOrderReady' | 'onRatioChange'
 >;
 
 const MixerTabListSkeleton = () => (
@@ -52,14 +52,14 @@ const MixerTabList = ({
   currentTabId,
   meters,
   isRowOrderReady,
-  onOffsetChange,
+  onRatioChange,
 }: MixerTabListProps) => {
   if (status === 'loading') return <MixerTabListSkeleton />;
   if (status === 'error') {
     return <p className="mixer-panel__placeholder">ミキサーの状態を読み込めませんでした</p>;
   }
   if (tabs.length === 0) {
-    return <p className="mixer-panel__placeholder">コンプレッサーが ON のタブはありません</p>;
+    return <p className="mixer-panel__placeholder">ON のタブはありません</p>;
   }
   if (!isRowOrderReady) return <MixerTabListSkeleton />;
 
@@ -73,14 +73,14 @@ const MixerTabList = ({
           tab={tab}
           isCurrent={tab.tabId === currentTabId}
           meter={meters.get(tab.tabId)}
-          onOffsetChange={(offsetDb) => onOffsetChange(tab.tabId, offsetDb)}
+          onRatioChange={(ratioPercent) => onRatioChange(tab.tabId, ratioPercent)}
         />
       ))}
     </ul>
   );
 };
 
-// コンプレッサー ON のタブの音量バランスを揃えるミキサー。
+// ON のタブをマスター音量範囲内で配分・比率調整するミキサー。
 // 先頭に全タブ共通の設定 (自動追従・目標の音量・別ページへの移動でのリセット)、その下にタブごとの行を並べる。
 // 行は popup を開いているタブを先頭にし、その下を最後に音が出た時刻が新しい順に並べる。
 // 設定の読み込みが終わるまでは、どの設定の変更も受け付けない。
@@ -95,7 +95,7 @@ export const MixerPanel = ({
   isSettingsReady,
   isSettingsSaveReflected,
   onSettingsChange,
-  onOffsetChange,
+  onRatioChange,
 }: MixerPanelProps) => {
   const disabledReasonId = useId();
   const settingsDisabled = !isSettingsReady;
@@ -109,7 +109,7 @@ export const MixerPanel = ({
         disabled={settingsDisabled}
         disabledReasonId={disabledReasonId}
         label="音量バランスを自動で揃える"
-        description="各タブの音量を目標の音量に寄せます。大きいタブはすぐに下げ、小さいタブはゆっくり上げます。オフセットはその上に加算されます"
+        description="各タブの音量を目標の音量に寄せた上で、中央 (50%) を基準にした他タブとの比率でマスター範囲内に配分します。小さい音は過度に増幅しない範囲で持ち上げ、大きい音は素早く抑えます"
         onChange={(autoBalance) => onSettingsChange({ autoBalance })}
       />
       <ParameterSlider
@@ -122,7 +122,7 @@ export const MixerPanel = ({
         precision={0}
         disabled={settingsDisabled}
         disabledReasonId={disabledReasonId}
-        description="音量バランスを自動で揃えるときに、各タブを寄せる音量です。手動 Makeup とオフセットを掛ける前の音量で表します"
+        description="マスターのプリセット・パラメーターを通す前の基準音量です。全体の最終音量は、この目標の音量とマスターの設定で決まります"
         onChange={(targetLevelDb) => {
           targetLevel.setDraft(targetLevelDb);
           onSettingsChange({ targetLevelDb });
@@ -132,8 +132,8 @@ export const MixerPanel = ({
         checked={settings.resetOnPageChange}
         disabled={settingsDisabled}
         disabledReasonId={disabledReasonId}
-        label="別ページへ移動したらオフセットと自動補正をリセットする"
-        description="コンプレッサーが ON のタブで別のページへ移動すると (同じページの再読み込みは除く)、そのタブのオフセットを 0 dB に戻し、自動補正を計測し直します"
+        label="別ページへ移動したら比率と自動補正をリセットする"
+        description="ON のタブで別のページへ移動すると (同じページの再読み込みは除く)、そのタブの音量比率を中央 (50%) に戻し、自動補正を計測し直します"
         onChange={(resetOnPageChange) => onSettingsChange({ resetOnPageChange })}
       />
       <span id={disabledReasonId} className="visually-hidden">
@@ -145,7 +145,7 @@ export const MixerPanel = ({
         currentTabId={currentTabId}
         meters={meters}
         isRowOrderReady={isRowOrderReady}
-        onOffsetChange={onOffsetChange}
+        onRatioChange={onRatioChange}
       />
     </div>
   );
