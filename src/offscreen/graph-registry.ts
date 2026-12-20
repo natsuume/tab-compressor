@@ -122,14 +122,26 @@ const ensureMasterBus = (ctx: AudioContext): MasterAudioBus => {
   return bus;
 };
 
+// キャプチャしたストリームの track を止め、タブのキャプチャを解放する。
+// tabCapture は同じタブを同時に 1 つしかキャプチャできないため、グラフに登録できなかったストリームを
+// 止め損ねると、そのタブを再び ON にできなくなる。
+const stopStreamTracks = (stream: MediaStream): void => {
+  stream.getTracks().forEach((track) => track.stop());
+};
+
 const captureStream = async (streamId: string): Promise<MediaStream> => {
   const constraints = buildConstraintsForTabStream(streamId);
   const stream = await navigator.mediaDevices.getUserMedia(
     constraints as MediaStreamConstraints,
   );
-  const ctx = getAudioContext();
-  if (ctx.state === 'suspended') {
-    await ctx.resume();
+  try {
+    const ctx = getAudioContext();
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+  } catch (err) {
+    stopStreamTracks(stream);
+    throw err;
   }
   return stream;
 };
@@ -143,17 +155,32 @@ export const setStreamForTab = async (
     removeTab(tabId);
   }
   const ctx = getAudioContext();
-  const [stream] = await Promise.all([
+  // キャプチャと worklet の読み込みを並行して待つ。Promise.all だと片方が失敗した時点で reject され、
+  // もう片方で取得したストリームが止まらずに残るため、両方の結果を受け取ってから分岐する。
+  const [captured, workletLoaded] = await Promise.allSettled([
     captureStream(streamId),
     ensureAudioWorkletLoaded(ctx),
   ]);
-  const bus = ensureMasterBus(ctx);
-  const graph = createTabAudioGraph(ctx, bus, stream, {
-    tabId,
-    ratioPercent,
-    autoBalance: mixerSettings.autoBalance,
-    targetLevelDb: mixerSettings.targetLevelDb,
-  });
+  if (captured.status === 'rejected') {
+    throw captured.reason;
+  }
+  const stream = captured.value;
+  let graph: AudioGraph;
+  try {
+    if (workletLoaded.status === 'rejected') {
+      throw workletLoaded.reason;
+    }
+    const bus = ensureMasterBus(ctx);
+    graph = createTabAudioGraph(ctx, bus, stream, {
+      tabId,
+      ratioPercent,
+      autoBalance: mixerSettings.autoBalance,
+      targetLevelDb: mixerSettings.targetLevelDb,
+    });
+  } catch (err) {
+    stopStreamTracks(stream);
+    throw err;
+  }
   const entry: RegistryEntry = {
     tabId,
     graph,
