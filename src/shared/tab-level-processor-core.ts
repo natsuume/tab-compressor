@@ -566,7 +566,14 @@ export class TabChannelCore {
     // 挟み続ける断続的な音でも確定できる。
     const onsetReady =
       this.loudnessState.loudnessDb !== null || this.windowAboveGateBlocks >= this.windowBlocks;
-    const balanceLevelDb = onsetReady ? measureBalanceLevelDb(compressedMeanSquare) : null;
+    const measuredLevelDb = onsetReady ? measureBalanceLevelDb(compressedMeanSquare) : null;
+    // 初期音量は、計測した音量と、圧縮が掛かりきったときの音量 (静的カーブの出力) の小さい方にする。Attack が
+    // 遅いと、鳴り始めは圧縮が掛かりきっていない。その音量で確定すると、圧縮で下がった分を「音源が静かになった」と
+    // みなし、10 秒の保留の間小さく鳴り続ける。小さく見積もった分は、大きくなる向きの追従ですぐに直る
+    const balanceLevelDb =
+      measuredLevelDb !== null && this.loudnessState.loudnessDb === null
+        ? Math.min(measuredLevelDb, computeOutputDb(sourceDb, this.curveShape))
+        : measuredLevelDb;
     this.loudnessState = stepTabLoudness(this.loudnessState, {
       inputDb: onsetReady ? sourceDb : DB_FLOOR,
       balanceLevelDb,

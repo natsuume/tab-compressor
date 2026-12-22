@@ -419,6 +419,29 @@ describe('TabChannelCore: タブごとのコンプレッサーを通した後の
     expect(Math.abs((lastSnapshot?.mixerAutoDb ?? Number.NaN) - (-10))).toBeLessThan(0.1);
   });
 
+  it.each([0.1, 0.5, 1])('Attack が遅く、圧縮が掛かりきるまで %f 秒かかっても、3 秒後には目標の 1 dB 以内で鳴る', (attackSec) => {
+    const curveShape: CurveShapeParams = { threshold: -40, knee: 10, ratio: 12 };
+    const targetLevelDb = -34;
+    const core = new TabChannelCore(
+      SAMPLE_RATE,
+      createChannelOptions({ targetLevelDb, curveShape }),
+    );
+    feedChannelSeconds(core, 1, -100);
+    const sourceDb = -14;
+    const settledDb = computeOutputDb(sourceDb, curveShape);
+    expect(sourceDb - settledDb).toBeGreaterThan(15);
+    const stepCount = 20;
+    for (let step = 0; step < stepCount; step += 1) {
+      const compressedDb = sourceDb + ((settledDb - sourceDb) * step) / stepCount;
+      feedChannelSeconds(core, attackSec / stepCount, sourceDb, { compressedDb });
+    }
+    const { lastOutput } = feedChannelSeconds(core, 3 - attackSec, sourceDb, {
+      compressedDb: settledDb,
+    });
+    const reachableDb = Math.min(targetLevelDb, settledDb + 6);
+    expect(Math.abs(outputLevelDb(lastOutput) - reachableDb)).toBeLessThan(1);
+  });
+
   it('set-compressor コマンドで、手動 Makeup と自動 Makeup を切り替える', () => {
     const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ autoBalance: false }));
     expect(feedChannelSeconds(core, 1, -20).lastSnapshot?.autoMakeupDb).toBeNull();
