@@ -11,6 +11,7 @@ import {
   computeCompressorSettlingSec,
   limitGainRaiseToCompression,
   limitLevelAfterResume,
+  measureCompressionScale,
   type GainBeforeCurveChange,
 } from './compressor-settling';
 import {
@@ -278,6 +279,8 @@ export class TabChannelCore {
   private compressorSettlingSec: number;
   // 計測したことのあるタブが、音が止まった後に再開したか。圧縮が掛かりきったら false に戻す
   private resumedAfterSilence = false;
+  // 音が止まっている間にカーブを変え、平均した音量が見積もりになっているか。圧縮が掛かりきったら false に戻す
+  private loudnessEstimated = false;
   // 再生中にカーブを変えたときの、変える直前の状態。圧縮が掛かりきったら null に戻す
   private gainBeforeCurveChange: GainBeforeCurveChange | null = null;
   // 再生中にカーブを変えてから今までに、圧縮で下がった量の最大 (dB)
@@ -474,8 +477,8 @@ export class TabChannelCore {
 
   // 圧縮カーブを更新し、圧縮後の音量が変わる分を、計測済みの音量・自動 Makeup・自動補正に反映する。
   // カーブが同じなら (スライダーで Makeup だけを動かしたときなど) 何も変えない。
-  // 変化は平均の音量を静的カーブに当てて見積もるため、ピークに反応する実際のコンプレッサーとは、強弱の大きい
-  // 音で数 dB ずれることがある (Chrome での計測では最大 3.0 dB)。ずれは普段の時定数の遅い平均が追って消える
+  // 変化は、平均の音量を静的カーブに当てた値に、変える前に計測した圧縮量の比 (measureCompressionScale) を掛けて
+  // 見積もる。実際のコンプレッサーとは、強弱の大きい音で数 dB ずれることがある (Chrome での計測では最大 3.0 dB)。ずれは普段の時定数の遅い平均が追って消える
   private setCurveShape(next: CurveShapeParams): void {
     const previous = this.curveShape;
     this.curveShape = next;
@@ -491,14 +494,27 @@ export class TabChannelCore {
       this.gainBeforeCurveChange = this.lastAppliedGain;
       this.maxGainReductionDb = this.lastAppliedGain.gainReductionDb;
       this.resumedAfterSilence = false;
+    } else {
+      this.loudnessEstimated = true;
     }
     const { inputLoudnessDb, loudnessDb } = this.loudnessState;
     if (inputLoudnessDb === null || loudnessDb === null) {
       this.curveShapeBeforeMeasurement ??= previous;
       return;
     }
+    // 音量が大きく変わった直後と、短い大きな音の前の値を覚えている間は、平均に変わる前と後の音が混ざっていて、
+    // 圧縮量の比を正しく求められない
+    const { catchUpDirection, dropPendingSec, levelsBeforeRise } = this.loudnessState;
+    const averagesSettled =
+      catchUpDirection === null && dropPendingSec === 0 && levelsBeforeRise === null;
+    const compressionScale = averagesSettled
+      ? measureCompressionScale(
+        { inputLoudnessDb, loudnessDb },
+        computeOutputDb(inputLoudnessDb, previous),
+      )
+      : 1;
     const levelShiftAt = (inputDb: number): number =>
-      computeOutputDb(inputDb, next) - computeOutputDb(inputDb, previous);
+      compressionScale * (computeOutputDb(inputDb, next) - computeOutputDb(inputDb, previous));
     const levelShiftDb = levelShiftAt(inputLoudnessDb);
     const nextAutoMakeupState = this.autoMakeupStateAfterCurveChange(
       levelShiftDb,
@@ -551,13 +567,14 @@ export class TabChannelCore {
   // - 初期音量は、静的カーブの出力までにする。Attack が遅いと、鳴り始めは圧縮が掛かりきっていない。その音量で
   //   確定すると、圧縮で下がった分を「音源が静かになった」とみなし、10 秒の保留の間小さく鳴り続ける。
   //   小さく見積もった分は、大きくなる向きの追従ですぐに直る
-  // - 再開した後は、止まる前と同じだけ圧縮されたときの音量までにする (limitLevelAfterResume)
+  // - 再開した後は、止まる前と同じだけ圧縮されたときの音量までにする (limitLevelAfterResume)。止まっている間に
+  //   カーブを変えたときは、平均が見積もりなので抑えない。見積もりが小さすぎると、大きすぎる音が続くため
   private levelWithoutSettling(measuredLevelDb: number, sourceDb: number): number {
     const { inputLoudnessDb, loudnessDb } = this.loudnessState;
     if (inputLoudnessDb === null || loudnessDb === null) {
       return Math.min(measuredLevelDb, computeOutputDb(sourceDb, this.curveShape));
     }
-    return this.resumedAfterSilence
+    return this.resumedAfterSilence && !this.loudnessEstimated
       ? limitLevelAfterResume(measuredLevelDb, sourceDb, { inputLoudnessDb, loudnessDb })
       : measuredLevelDb;
   }
@@ -617,7 +634,10 @@ export class TabChannelCore {
     } else if (this.fullSilenceSec === 0) {
       this.compressorSettlingSec = Math.max(0, this.compressorSettlingSec - dtSec);
     }
-    if (this.compressorSettlingSec === 0) this.resumedAfterSilence = false;
+    if (this.compressorSettlingSec === 0) {
+      this.resumedAfterSilence = false;
+      this.loudnessEstimated = false;
+    }
     if (this.compressorSettlingSec === 0 || this.fullSilenceSec > 0) {
       this.gainBeforeCurveChange = null;
     }

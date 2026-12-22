@@ -3,6 +3,7 @@ import {
   computeCompressorSettlingSec,
   limitGainRaiseToCompression,
   limitLevelAfterResume,
+  measureCompressionScale,
 } from './compressor-settling';
 
 describe('computeCompressorSettlingSec', () => {
@@ -46,5 +47,22 @@ describe('limitLevelAfterResume', () => {
   it('止まる前より小さい音でも、上限は下げない', () => {
     expect(limitLevelAfterResume(-31, -20, averaged)).toBe(-31);
     expect(limitLevelAfterResume(-20, -20, averaged)).toBe(-30);
+  });
+});
+
+describe('measureCompressionScale', () => {
+  it('実際の圧縮量と静的カーブ上の圧縮量の比を返す', () => {
+    expect(measureCompressionScale({ inputLoudnessDb: -14, loudnessDb: -34 }, -34)).toBe(1);
+    expect(measureCompressionScale({ inputLoudnessDb: -14, loudnessDb: -19 }, -34)).toBe(0.25);
+    expect(measureCompressionScale({ inputLoudnessDb: -14, loudnessDb: -20 }, -18)).toBe(1.5);
+  });
+
+  it('比は 0 から 2 までにする', () => {
+    expect(measureCompressionScale({ inputLoudnessDb: -14, loudnessDb: -12 }, -18)).toBe(0);
+    expect(measureCompressionScale({ inputLoudnessDb: -14, loudnessDb: -30 }, -18)).toBe(2);
+  });
+
+  it('静的カーブでほとんど圧縮されない音量なら 1 にする', () => {
+    expect(measureCompressionScale({ inputLoudnessDb: -30, loudnessDb: -33 }, -30)).toBe(1);
   });
 });

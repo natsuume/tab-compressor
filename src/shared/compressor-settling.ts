@@ -54,3 +54,22 @@ export const limitLevelAfterResume = (
     measuredLevelDb,
     averaged.loudnessDb + Math.max(0, sourceDb - averaged.inputLoudnessDb),
   );
+
+// これより静的カーブ上の圧縮量が小さいと、実際の圧縮量との比が計測の誤差で大きく変わるため、比を求めない (dB)
+const MIN_CURVE_REDUCTION_DB = 1;
+// 実際の圧縮量が静的カーブ上の圧縮量の何倍までなら、比として使うか
+const MAX_COMPRESSION_SCALE = 2;
+
+// 平均した音量での実際の圧縮量が、静的カーブ上の圧縮量の何倍かを返す。カーブを変えたときの音量の変化を、
+// 静的カーブから見積もった値にこの比を掛けて求める。強弱のある音では、Attack が遅いとカーブほどには圧縮されず、
+// Attack が速いとピークに反応してカーブより大きく圧縮されるため。
+// curveOutputDb は、inputLoudnessDb を静的カーブに当てたときの出力 (dB)。
+export const measureCompressionScale = (
+  averaged: AveragedLevels,
+  curveOutputDb: number,
+): number => {
+  const curveReductionDb = averaged.inputLoudnessDb - curveOutputDb;
+  if (curveReductionDb < MIN_CURVE_REDUCTION_DB) return 1;
+  const measuredReductionDb = averaged.inputLoudnessDb - averaged.loudnessDb;
+  return Math.min(MAX_COMPRESSION_SCALE, Math.max(0, measuredReductionDb / curveReductionDb));
+};
