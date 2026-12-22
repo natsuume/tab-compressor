@@ -3,30 +3,33 @@ export const METER_INTERVAL_MS = Math.round(1000 / METER_HZ);
 
 export const BROADCAST_CHANNEL_METERS = 'tab-volume-balancer/meters';
 
-// popup 生存検知用 Port の名前接頭辞。`monitor:<tabId>` 形式で接続する。
-export const MONITOR_PORT_PREFIX = 'monitor:';
-
 export const STORAGE_KEY_PREFIX = 'tab_';
 
 export const OFFSCREEN_DOCUMENT_URL = 'src/offscreen/offscreen.html';
 
 export const PARAM_SMOOTHING_TIME_CONSTANT = 0.02;
 
-// 自動 Makeup のゲインを GainNode に反映するときの時定数 (秒)。
-// 処理ループの tick ごとに目標値が変わるため、tick 間の段差を均す。
-export const AUTO_MAKEUP_APPLY_SMOOTHING_SEC = 0.1;
+// AudioWorklet 内でブロックごとのエネルギー (平均二乗) を移動平均する窓の長さ (秒)。
+// 低域の基本周期や語中のごく短い子音の谷を跨いでリップルを抑えつつ、追従の遅れを小さく保つ。
+export const LEVELER_ENERGY_WINDOW_SEC = 0.04;
 
-// ミキサーのゲインを GainNode に反映するときの時定数 (秒)。
-// 自動補正が下げる向きにすぐ移ったときや、手動オフセットを動かしたときの、ゲインの段差を均す。
-// 音量の変化への追従の遅れに直列で加わるため、段差を均せる範囲で短くする。
-export const MIXER_APPLY_SMOOTHING_SEC = 0.2;
+// Chromium の DynamicsCompressorNode が内部に持つ先読み遅延 (秒)。
+// 入力と compressor 出力の時間位置を揃えるために、入力側のエネルギー窓をこの秒数以上遅らせる。
+export const COMPRESSOR_PRE_DELAY_SEC = 0.006;
 
-// 音が出ていないタブのミキサーのゲインを GainNode に反映するときの時定数 (秒)。
-// 無音の間はゲインの段差が聞こえないので短くし、一時停止中に外した正の自動補正が、
-// 再開した直後の音に残らないようにする。
-export const MIXER_SILENT_APPLY_SMOOTHING_SEC = 0.02;
+// 自動 Makeup とミキサーの合計ゲインを下げる向きに AudioWorklet 内でサンプルごとに平滑化する時定数 (秒)。
+// 急な大音量を素早く抑えつつクリックノイズを防ぐ。
+export const LEVELER_DOWN_APPLY_SMOOTHING_SEC = 0.03;
 
-// MIXER_SILENT_APPLY_SMOOTHING_SEC を使うのは、出力の RMS がこの値 (dBFS) 未満のときだけにする。
+// 自動 Makeup とミキサーの合計ゲインを上げる向きに AudioWorklet 内でサンプルごとに平滑化する時定数 (秒)。
+// 大きな音の後に補正を戻すときなどに、音量が急激に膨らんで聞こえないよう滑らかに戻す。
+export const LEVELER_UP_APPLY_SMOOTHING_SEC = 0.25;
+
+// 音が出ていないタブでミキサーのゲインを平滑化する時定数 (秒)。
+// 無音の間はゲインの段差が聞こえないので短くし、一時停止中に外した正の自動補正が再開音に残らないようにする。
+export const LEVELER_SILENT_APPLY_SMOOTHING_SEC = 0.005;
+
+// LEVELER_SILENT_APPLY_SMOOTHING_SEC を使うのは、推定出力の RMS がこの値 (dBFS) 未満のときだけにする。
 // ミキサーのゲート (-50 dBFS) を下回る入力でも、Makeup などで持ち上げた出力が聞こえる大きさなら、
 // ゲインの段差が聞こえるため。一時停止中の出力は 0 で、DB_FLOOR (-100 dBFS) になる。
 export const MIXER_INAUDIBLE_OUTPUT_DB = -80;

@@ -1,32 +1,57 @@
 import type { CompressorParams } from '@/shared/compressor-params';
 import { estimateAutoMakeupCompensationDb } from '@/shared/compressor-curve';
-import {
-  AUTO_MAKEUP_APPLY_SMOOTHING_SEC,
-  MIXER_APPLY_SMOOTHING_SEC,
-  PARAM_SMOOTHING_TIME_CONSTANT,
-} from '@/shared/constants';
+import { PARAM_SMOOTHING_TIME_CONSTANT } from '@/shared/constants';
 import { computeLimiterCompensationDb, LIMITER_SETTINGS } from '@/shared/limiter';
+import {
+  MASTER_LEVEL_PROCESSOR_NAME,
+  TAB_CHANNEL_PROCESSOR_NAME,
+  type MasterLevelProcessorOptions,
+  type MasterLevelWorkletCommand,
+  type TabChannelProcessorOptions,
+  type TabChannelWorkletCommand,
+} from '@/shared/tab-level-processor-core';
+import tabLevelWorkletUrl from './tab-level-worklet?worker&url';
 
+// 全 ON タブの音声を合流させて一括処理するマスターバス。
+export type MasterAudioBus = {
+  sumGain: GainNode;
+  compressor: DynamicsCompressorNode;
+  masterWorkletNode: AudioWorkletNode;
+  makeupGain: GainNode;
+  limiter: DynamicsCompressorNode;
+  limiterCompensationGain: GainNode;
+  outputAnalyser: AnalyserNode;
+  destination: AudioDestinationNode;
+};
+
+// ON タブ 1 つ分のチャンネルストリップ (マスターバスの sumGain へ接続する)。
 export type AudioGraph = {
   stream: MediaStream;
   source: MediaStreamAudioSourceNode;
-  inputAnalyser: AnalyserNode;
-  compressorOutputAnalyser: AnalyserNode;
-  outputAnalyser: AnalyserNode;
-  compressor: DynamicsCompressorNode;
-  makeupGain: GainNode;
-  autoMakeupGain: GainNode;
-  mixerGain: GainNode;
-  limiter: DynamicsCompressorNode;
-  limiterCompensationGain: GainNode;
-  destination: AudioDestinationNode;
-  enabled: boolean;
+  channelNode: AudioWorkletNode;
 };
 
 const dbToLinear = (db: number): number => Math.pow(10, db / 20);
 
 const computeMakeupLinear = (params: CompressorParams): number =>
   dbToLinear(estimateAutoMakeupCompensationDb(params) + params.manualMakeupGainDb);
+
+// 出力メーターのアナライザーが保持するサンプル数。メーターを読む間隔 (30Hz、約 33 ms) より長くし
+// (48 kHz で約 42.7 ms)、読み取りの間に鳴った短い音を取りこぼさない。
+export const OUTPUT_ANALYSER_FFT_SIZE = 2048;
+
+const workletReadyByContext = new WeakMap<AudioContext, Promise<void>>();
+
+export const ensureAudioWorkletLoaded = (ctx: AudioContext): Promise<void> => {
+  const existing = workletReadyByContext.get(ctx);
+  if (existing !== undefined) return existing;
+  const loading = ctx.audioWorklet.addModule(tabLevelWorkletUrl).catch((err: unknown) => {
+    workletReadyByContext.delete(ctx);
+    throw err;
+  });
+  workletReadyByContext.set(ctx, loading);
+  return loading;
+};
 
 type TabMediaConstraints = MediaStreamConstraints & {
   audio: {
@@ -47,74 +72,37 @@ export const buildConstraintsForTabStream = (streamId: string): TabMediaConstrai
   video: false,
 });
 
-// enabled 時の経路:
-//   source → inputAnalyser → compressor → compressorOutputAnalyser → makeupGain
-//   → autoMakeupGain → mixerGain → limiter → limiterCompensationGain → outputAnalyser → destination
-// - compressorOutputAnalyser は自動 Makeup の計測用。makeupGain (静的補正 + 手動 Makeup) の
-//   手前で計測するので、自動ゲインが手動 Makeup のオフセットを打ち消さない。
-// - mixerGain はタブ間の音量バランスを揃えるミキサーのゲイン (自動補正 + 手動オフセット)。
-//   limiter の手前に置き、ミキサーで持ち上げた分もリミッターで抑える。
-// - limiter は自動 Makeup などで持ち上げた信号のクリップを防ぐセーフティリミッター。
-//   limiterCompensationGain で limiter 自身の内部メイクアップを打ち消す。
-// - outputAnalyser は destination 直前に置き、実際に出力される音量を計測する。
-//   これにより makeupGain・autoMakeupGain・mixerGain・limiter の変化が Output バーに反映される。
-// bypass 時は compressor 以降の処理をスキップし、input/output の値は一致する。
-const connectGraphPath = (graph: AudioGraph, enabled: boolean): void => {
-  graph.source.connect(graph.inputAnalyser);
-  if (enabled) {
-    graph.inputAnalyser.connect(graph.compressor);
-    graph.compressor.connect(graph.compressorOutputAnalyser);
-    graph.compressorOutputAnalyser.connect(graph.makeupGain);
-    graph.makeupGain.connect(graph.autoMakeupGain);
-    graph.autoMakeupGain.connect(graph.mixerGain);
-    graph.mixerGain.connect(graph.limiter);
-    graph.limiter.connect(graph.limiterCompensationGain);
-    graph.limiterCompensationGain.connect(graph.outputAnalyser);
-    graph.outputAnalyser.connect(graph.destination);
-  } else {
-    graph.inputAnalyser.connect(graph.outputAnalyser);
-    graph.outputAnalyser.connect(graph.destination);
-  }
-};
-
-const disconnectAllNodes = (graph: AudioGraph): void => {
-  try {
-    graph.source.disconnect();
-    graph.inputAnalyser.disconnect();
-    graph.compressorOutputAnalyser.disconnect();
-    graph.outputAnalyser.disconnect();
-    graph.compressor.disconnect();
-    graph.makeupGain.disconnect();
-    graph.autoMakeupGain.disconnect();
-    graph.mixerGain.disconnect();
-    graph.limiter.disconnect();
-    graph.limiterCompensationGain.disconnect();
-  } catch {
-    // Already disconnected; ignore.
-  }
-};
-
-export const createAudioGraph = (
+// マスターバスの経路:
+//   [各タブの channelNode] ─▶ sumGain ─┬─▶ compressor ─(input 0)─▶ masterWorkletNode ─▶ makeupGain
+//                                     └───────────────(input 1)─┘
+//   makeupGain ─▶ limiter ─▶ limiterCompensationGain ─▶ outputAnalyser ─▶ destination
+export const createMasterAudioBus = (
   ctx: AudioContext,
-  stream: MediaStream,
   params: CompressorParams,
-  enabled: boolean,
-  initialMixerGainDb: number,
-): AudioGraph => {
-  const source = ctx.createMediaStreamSource(stream);
-  const inputAnalyser = ctx.createAnalyser();
-  const compressorOutputAnalyser = ctx.createAnalyser();
-  const outputAnalyser = ctx.createAnalyser();
+): MasterAudioBus => {
+  const sumGain = ctx.createGain();
+  sumGain.channelCount = 2;
+  sumGain.channelCountMode = 'explicit';
+  sumGain.channelInterpretation = 'speakers';
+  sumGain.gain.value = 1;
+
   const compressor = ctx.createDynamicsCompressor();
+  const processorOptions: MasterLevelProcessorOptions = {
+    autoMakeup: params.autoMakeup,
+    staticCompensationDb: estimateAutoMakeupCompensationDb(params),
+  };
+  const masterWorkletNode = new AudioWorkletNode(ctx, MASTER_LEVEL_PROCESSOR_NAME, {
+    numberOfInputs: 2,
+    numberOfOutputs: 1,
+    outputChannelCount: [2],
+    processorOptions,
+  });
   const makeupGain = ctx.createGain();
-  const autoMakeupGain = ctx.createGain();
-  const mixerGain = ctx.createGain();
   const limiter = ctx.createDynamicsCompressor();
   const limiterCompensationGain = ctx.createGain();
+  const outputAnalyser = ctx.createAnalyser();
 
-  inputAnalyser.fftSize = 2048;
-  compressorOutputAnalyser.fftSize = 2048;
-  outputAnalyser.fftSize = 2048;
+  outputAnalyser.fftSize = OUTPUT_ANALYSER_FFT_SIZE;
 
   compressor.threshold.value = params.threshold;
   compressor.knee.value = params.knee;
@@ -122,10 +110,6 @@ export const createAudioGraph = (
   compressor.attack.value = params.attackMs / 1000;
   compressor.release.value = params.releaseMs / 1000;
   makeupGain.gain.value = computeMakeupLinear(params);
-  // 自動ゲインは処理ループが tick ごとに設定する。それまでは 0 dB (素通し)。
-  autoMakeupGain.gain.value = 1;
-  // ミキサーのゲインも処理ループが tick ごとに設定する。それまでは呼び出し側が渡した初期値。
-  mixerGain.gain.value = dbToLinear(initialMixerGainDb);
 
   limiter.threshold.value = LIMITER_SETTINGS.threshold;
   limiter.knee.value = LIMITER_SETTINGS.knee;
@@ -134,76 +118,106 @@ export const createAudioGraph = (
   limiter.release.value = LIMITER_SETTINGS.releaseMs / 1000;
   limiterCompensationGain.gain.value = dbToLinear(computeLimiterCompensationDb());
 
-  const graph: AudioGraph = {
-    stream,
-    source,
-    inputAnalyser,
-    compressorOutputAnalyser,
-    outputAnalyser,
+  sumGain.connect(compressor);
+  compressor.connect(masterWorkletNode, 0, 0);
+  sumGain.connect(masterWorkletNode, 0, 1);
+  masterWorkletNode.connect(makeupGain);
+  makeupGain.connect(limiter);
+  limiter.connect(limiterCompensationGain);
+  limiterCompensationGain.connect(outputAnalyser);
+  outputAnalyser.connect(ctx.destination);
+
+  return {
+    sumGain,
     compressor,
+    masterWorkletNode,
     makeupGain,
-    autoMakeupGain,
-    mixerGain,
     limiter,
     limiterCompensationGain,
+    outputAnalyser,
     destination: ctx.destination,
-    enabled,
   };
-  connectGraphPath(graph, enabled);
-  return graph;
 };
 
-export const applyParams = (
-  graph: AudioGraph,
+export const postMasterWorkletCommand = (
+  bus: MasterAudioBus,
+  command: MasterLevelWorkletCommand,
+): void => {
+  bus.masterWorkletNode.port.postMessage(command);
+};
+
+export const applyMasterParams = (
+  bus: MasterAudioBus,
   params: CompressorParams,
   now: number,
   smoothing = PARAM_SMOOTHING_TIME_CONSTANT,
 ): void => {
-  const { compressor, makeupGain } = graph;
+  const { compressor, makeupGain } = bus;
   compressor.threshold.setTargetAtTime(params.threshold, now, smoothing);
   compressor.knee.setTargetAtTime(params.knee, now, smoothing);
   compressor.ratio.setTargetAtTime(params.ratio, now, smoothing);
   compressor.attack.setTargetAtTime(params.attackMs / 1000, now, smoothing);
   compressor.release.setTargetAtTime(params.releaseMs / 1000, now, smoothing);
   makeupGain.gain.setTargetAtTime(computeMakeupLinear(params), now, smoothing);
+  postMasterWorkletCommand(bus, {
+    type: 'update-master-params',
+    autoMakeup: params.autoMakeup,
+    staticCompensationDb: estimateAutoMakeupCompensationDb(params),
+  });
 };
 
-// 自動 Makeup のゲイン (dB) を autoMakeupGain に反映する。
-export const setAutoMakeupGainDb = (
-  graph: AudioGraph,
-  gainDb: number,
-  now: number,
-  smoothing = AUTO_MAKEUP_APPLY_SMOOTHING_SEC,
-): void => {
-  graph.autoMakeupGain.gain.setTargetAtTime(dbToLinear(gainDb), now, smoothing);
+export type CreateTabGraphInit = {
+  tabId: number;
+  ratioPercent: number;
+  autoBalance: boolean;
+  targetLevelDb: number;
 };
 
-// ミキサーのゲイン (dB) を mixerGain に反映する。
-export const setMixerGainDb = (
-  graph: AudioGraph,
-  gainDb: number,
-  now: number,
-  smoothing = MIXER_APPLY_SMOOTHING_SEC,
-): void => {
-  graph.mixerGain.gain.setTargetAtTime(dbToLinear(gainDb), now, smoothing);
+export const createTabAudioGraph = (
+  ctx: AudioContext,
+  masterBus: MasterAudioBus,
+  stream: MediaStream,
+  init: CreateTabGraphInit,
+): AudioGraph => {
+  const source = ctx.createMediaStreamSource(stream);
+  const processorOptions: TabChannelProcessorOptions = {
+    tabId: init.tabId,
+    ratioPercent: init.ratioPercent,
+    autoBalance: init.autoBalance,
+    targetLevelDb: init.targetLevelDb,
+  };
+  const channelNode = new AudioWorkletNode(ctx, TAB_CHANNEL_PROCESSOR_NAME, {
+    numberOfInputs: 1,
+    numberOfOutputs: 1,
+    outputChannelCount: [2],
+    processorOptions,
+  });
+
+  source.connect(channelNode);
+  channelNode.connect(masterBus.sumGain);
+
+  return {
+    stream,
+    source,
+    channelNode,
+  };
 };
 
-export const setGraphEnabled = (
+export const postTabChannelCommand = (
   graph: AudioGraph,
-  enabled: boolean,
-  params: CompressorParams,
-  now: number,
-  smoothing = PARAM_SMOOTHING_TIME_CONSTANT,
+  command: TabChannelWorkletCommand,
 ): void => {
-  if (graph.enabled !== enabled) {
-    disconnectAllNodes(graph);
-    connectGraphPath(graph, enabled);
-    graph.enabled = enabled;
-  }
-  applyParams(graph, params, now, smoothing);
+  graph.channelNode.port.postMessage(command);
 };
 
 export const disposeGraph = (graph: AudioGraph): void => {
-  disconnectAllNodes(graph);
+  postTabChannelCommand(graph, { type: 'dispose' });
+  graph.channelNode.port.onmessage = null;
+  try {
+    graph.source.disconnect();
+    graph.channelNode.disconnect();
+  } catch {
+    // Already disconnected; ignore.
+  }
   graph.stream.getTracks().forEach((track) => track.stop());
 };

@@ -1,14 +1,8 @@
-import type { CompressorParams } from './compressor-params';
-import type { PresetId } from './presets';
-import type { UserPresetId } from './user-presets';
 import { STORAGE_KEY_PREFIX } from './constants';
 
-export type ActivePresetRef = PresetId | UserPresetId | 'custom';
-
+// タブごとの有効状態。プリセットとコンプレッサーのパラメーターは全タブ共通の MasterSettings で管理する。
 export type TabState = {
   enabled: boolean;
-  presetId: ActivePresetRef;
-  params: CompressorParams;
 };
 
 export const tabStorageKey = (tabId: number): string => `${STORAGE_KEY_PREFIX}${tabId}`;

@@ -5,6 +5,7 @@ import type { MixerSettingsInput } from '@/shared/mixer-settings';
 import { findPreset, type PresetId } from '@/shared/presets';
 import type { UserPreset, UserPresetId } from '@/shared/user-presets';
 import { useCurrentTabId } from './hooks/useCurrentTabId';
+import { useMasterSettings } from './hooks/useMasterSettings';
 import { useTabState } from './hooks/useTabState';
 import { useMeterStream } from './hooks/useMeterStream';
 import { useMonitorTab } from './hooks/useMonitorTab';
@@ -23,8 +24,13 @@ import { MixerPanel } from './components/MixerPanel';
 
 export const App = () => {
   const { tabId, isResolved: isTabIdResolved } = useCurrentTabId();
-  const { state, isReady, enable, disable, applyAutoEnable, setState } = useTabState(tabId);
-  const meters = useMeterStream(tabId);
+  const { state, isReady, enable, disable, applyAutoEnable } = useTabState(tabId);
+  const {
+    settings: masterSettings,
+    isReady: isMasterReady,
+    update: updateMasterSettings,
+  } = useMasterSettings();
+  const meters = useMeterStream();
   const userPresets = useUserPresets();
   const {
     settings: autoEnableSettings,
@@ -37,9 +43,9 @@ export const App = () => {
     isSaveReflected: isMixerSettingsSaveReflected,
     update: updateMixerSettings,
   } = useMixerSettings();
-  const { status: mixerStatus, tabs: mixerTabs, setOffset: setMixerOffset } = useMixerTabs();
+  const { status: mixerStatus, tabs: mixerTabs, setRatio: setMixerRatio } = useMixerTabs();
   const { meters: tabMeters, isReady: isTabMetersReady } = useTabMeters();
-  useMonitorTab(tabId, state.params);
+  useMonitorTab(tabId);
 
   const handleToggle = useCallback(() => {
     if (state.enabled) {
@@ -49,29 +55,27 @@ export const App = () => {
     }
   }, [state.enabled, enable, disable]);
 
-  // setState が保存とグラフへの反映 (SW への SAVE_TAB_SETTINGS) の両方を担う。
-  // ここで別途 params の反映を依頼すると、同じ params をグラフへ二重に送ることになる。
   const handleParamsChange = useCallback(
     (params: CompressorParams) => {
-      void setState({ ...state, presetId: 'custom', params });
+      void updateMasterSettings({ presetId: 'custom', params });
     },
-    [state, setState],
+    [updateMasterSettings],
   );
 
   const handleBuiltinPresetSelect = useCallback(
     (id: PresetId) => {
       const preset = findPreset(id);
       if (preset === undefined) return;
-      void setState({ ...state, presetId: id, params: preset.params });
+      void updateMasterSettings({ presetId: id, params: preset.params });
     },
-    [state, setState],
+    [updateMasterSettings],
   );
 
   const handleUserPresetSelect = useCallback(
     (preset: UserPreset) => {
-      void setState({ ...state, presetId: preset.id, params: preset.params });
+      void updateMasterSettings({ presetId: preset.id, params: preset.params });
     },
-    [state, setState],
+    [updateMasterSettings],
   );
 
   const handleSaveCurrent = useCallback(() => {
@@ -80,21 +84,21 @@ export const App = () => {
     const name = input.trim();
     if (name.length === 0) return;
 
-    void userPresets.add(name, state.params).then((preset) => {
-      void setState({ ...state, presetId: preset.id, params: preset.params });
+    void userPresets.add(name, masterSettings.params).then((preset) => {
+      void updateMasterSettings({ presetId: preset.id, params: preset.params });
     });
-  }, [state, setState, userPresets]);
+  }, [masterSettings.params, updateMasterSettings, userPresets]);
 
   const handleUserPresetRemove = useCallback(
     (id: UserPresetId) => {
       if (!window.confirm('このプリセットを削除しますか？')) return;
       void userPresets.remove(id).then(() => {
-        if (state.presetId === id) {
-          void setState({ ...state, presetId: 'custom' });
+        if (masterSettings.presetId === id) {
+          void updateMasterSettings({ presetId: 'custom' });
         }
       });
     },
-    [state, setState, userPresets],
+    [masterSettings.presetId, updateMasterSettings, userPresets],
   );
 
   // 設定を ON にしたときは、いま popup を開いているタブにもその場で適用する
@@ -117,14 +121,14 @@ export const App = () => {
     [updateMixerSettings],
   );
 
-  const handleMixerOffsetChange = useCallback(
-    (targetTabId: number, offsetDb: number) => {
-      void setMixerOffset(targetTabId, offsetDb);
+  const handleMixerRatioChange = useCallback(
+    (targetTabId: number, ratioPercent: number) => {
+      void setMixerRatio(targetTabId, ratioPercent);
     },
-    [setMixerOffset],
+    [setMixerRatio],
   );
 
-  const controlsDisabled = !state.enabled;
+  const masterControlsDisabled = !isMasterReady;
 
   return (
     <div className="app">
@@ -143,18 +147,16 @@ export const App = () => {
         <span className="section__heading">Presets</span>
         <PresetSelector
           userPresets={userPresets.presets}
-          activeId={state.presetId}
-          disabled={controlsDisabled}
+          activeId={masterSettings.presetId}
+          disabled={masterControlsDisabled}
           onSelectBuiltin={handleBuiltinPresetSelect}
           onSelectUser={handleUserPresetSelect}
           onRemoveUser={handleUserPresetRemove}
           onSaveCurrent={handleSaveCurrent}
         />
-        {/* 全タブ共通の設定でタブの ON / OFF とは無関係なので、controlsDisabled では無効化しない */}
         <AutoEnableSettingsPanel
           settings={autoEnableSettings}
-          userPresets={userPresets.presets}
-          isReady={isAutoEnableReady && userPresets.isReady}
+          isReady={isAutoEnableReady}
           onChange={handleAutoEnableChange}
         />
       </section>
@@ -163,23 +165,21 @@ export const App = () => {
       <div className="app__body">
         <section className="section">
           <span className="section__heading">Monitor</span>
-          <CompressorCurveChart params={state.params} inputDb={meters.inRmsDb} />
+          <CompressorCurveChart params={masterSettings.params} inputDb={meters.inRmsDb} />
           <LevelMeters values={meters} />
         </section>
 
         <section className="section">
           <span className="section__heading">Parameters</span>
           <ParameterPanel
-            params={state.params}
-            disabled={controlsDisabled}
+            params={masterSettings.params}
+            disabled={masterControlsDisabled}
             autoMakeupDb={meters.autoMakeupDb}
             onChange={handleParamsChange}
           />
         </section>
       </div>
 
-      {/* 全タブ共通の設定とコンプレッサー ON の全タブの一覧で、このタブの ON / OFF とは無関係なので
-          controlsDisabled では無効化しない */}
       <section className="section">
         <span className="section__heading">Mixer</span>
         <MixerPanel
@@ -192,7 +192,7 @@ export const App = () => {
           isSettingsReady={isMixerSettingsReady}
           isSettingsSaveReflected={isMixerSettingsSaveReflected}
           onSettingsChange={handleMixerSettingsChange}
-          onOffsetChange={handleMixerOffsetChange}
+          onRatioChange={handleMixerRatioChange}
         />
       </section>
     </div>

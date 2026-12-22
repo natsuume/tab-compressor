@@ -1,77 +1,57 @@
-import { METER_INTERVAL_MS } from '@/shared/constants';
+import { DB_FLOOR, METER_INTERVAL_MS } from '@/shared/constants';
 import { linearToDb, meanSquareToDb } from '@/shared/level-math';
-import type { MeterSample } from '@/shared/meter-sample';
-import { runAutoMakeupTick } from './auto-makeup-controller';
-import { listEntries } from './graph-registry';
-import { sampleGraphLevels } from './level-sampler';
+import type { MasterMeterSample, MeterBatch, TabMeterSample } from '@/shared/meter-sample';
+import { getLatestMasterSnapshot, getMasterBus, listEntries } from './graph-registry';
+import { sampleMasterOutputLevels } from './level-sampler';
 import { publishMeterBatch } from './meter-broadcaster';
-import { runMixerTick, type MixerTickInput, type MixerTickResult } from './mixer-controller';
 
-// 1 tick で進める経過秒の上限。タイマーが間引かれて tick 間隔が空いたときに、
-// 1 ブロックの計測値だけで自動 Makeup やミキサーの平均が決まってしまわないようにする。
-const MAX_TICK_DT_SEC = 0.5;
-
-// ミキサーが無音の経過秒として 1 tick で数える秒数の上限。MAX_TICK_DT_SEC より大きくし、タイマーが
-// 1 秒に 1 回程度に間引かれても、無音が続いた時間を実際の時間どおりに数える。スリープからの復帰などで
-// tick の間隔が大きく空いた直後に、静かなブロック 1 つだけで空いた時間すべてを無音と数えないよう上限を設ける
-// (ミキサーの無音の保持時間 3 秒を超えるには、静かなブロックが 3 回以上続く必要がある)。
-const MAX_TICK_SILENCE_DT_SEC = 1.5;
-
-const NO_MIXER_RESULT: MixerTickResult = { mixerAutoDb: null, mixerGainDb: null, fullSilenceSec: null };
+const IDLE_MASTER_SAMPLE: MasterMeterSample = {
+  inRmsDb: DB_FLOOR,
+  inPeakDb: DB_FLOOR,
+  outRmsDb: DB_FLOOR,
+  outPeakDb: DB_FLOOR,
+  reductionDb: 0,
+  autoMakeupDb: null,
+};
 
 let timerId: number | null = null;
-let lastTickMs: number | null = null;
 
-// 前回 tick からの実際の経過秒。初回は tick 間隔の公称値を使う。
-const computeElapsedSec = (nowMs: number): number => {
-  if (lastTickMs === null) return METER_INTERVAL_MS / 1000;
-  return (nowMs - lastTickMs) / 1000;
+const buildMasterSample = (hasActiveTabs: boolean): MasterMeterSample => {
+  const bus = getMasterBus();
+  if (!hasActiveTabs || bus === null) return IDLE_MASTER_SAMPLE;
+
+  const output = sampleMasterOutputLevels(bus);
+  const masterWorklet = getLatestMasterSnapshot();
+  return {
+    inRmsDb: masterWorklet?.inRmsDb ?? DB_FLOOR,
+    inPeakDb: masterWorklet?.inPeakDb ?? DB_FLOOR,
+    outRmsDb: meanSquareToDb(output.outputMeanSquare),
+    outPeakDb: linearToDb(output.outputPeak),
+    reductionDb: bus.compressor.reduction,
+    autoMakeupDb: masterWorklet?.autoMakeupDb ?? null,
+  };
 };
 
-// 各タブのレベルを計測して自動 Makeup を更新し、全タブ分のミキサーを更新してから、
-// メーター値をまとめて配信する。ミキサーは自動 Makeup の結果を使うので、その後に処理する。
+// マスターバスと各 ON タブの最新の計測値をまとめ、popup 用のメーター値を配信する。
 const tick = (): void => {
-  const nowMs = performance.now();
-  const elapsedSec = computeElapsedSec(nowMs);
-  const dtSec = Math.min(elapsedSec, MAX_TICK_DT_SEC);
-  const silenceDtSec = Math.min(elapsedSec, MAX_TICK_SILENCE_DT_SEC);
-  lastTickMs = nowMs;
+  const entries = listEntries();
+  const hasActiveTabs = entries.length > 0;
+  const master = buildMasterSample(hasActiveTabs);
+  const samples: TabMeterSample[] = entries.map((entry) => ({
+    tabId: entry.tabId,
+    outRmsDb: entry.latestSnapshot.outRmsDb,
+    mixerAutoDb: entry.latestSnapshot.mixerAutoDb,
+    fullSilenceSec: entry.latestSnapshot.fullSilenceSec,
+  }));
 
-  const mixerInputs: MixerTickInput[] = [];
-  for (const entry of listEntries()) {
-    const { graph } = entry;
-    const levels = sampleGraphLevels(graph);
-    const autoMakeupDb = runAutoMakeupTick(
-      entry,
-      levels,
-      dtSec,
-      graph.compressor.context.currentTime,
-    );
-    mixerInputs.push({ entry, levels, autoMakeupDb });
-  }
-  const mixerResults = runMixerTick(mixerInputs, dtSec, silenceDtSec);
-
-  const samples: MeterSample[] = mixerInputs.map(({ entry, levels, autoMakeupDb }) => {
-    const mixer = mixerResults.get(entry.tabId) ?? NO_MIXER_RESULT;
-    return {
-      tabId: entry.tabId,
-      inRmsDb: meanSquareToDb(levels.inputMeanSquare),
-      inPeakDb: linearToDb(levels.inputPeak),
-      outRmsDb: meanSquareToDb(levels.outputMeanSquare),
-      outPeakDb: linearToDb(levels.outputPeak),
-      reductionDb: entry.graph.compressor.reduction,
-      autoMakeupDb,
-      mixerAutoDb: mixer.mixerAutoDb,
-      mixerGainDb: mixer.mixerGainDb,
-      fullSilenceSec: mixer.fullSilenceSec,
-    };
-  });
-  if (samples.length > 0) {
-    publishMeterBatch({ timestamp: Date.now(), samples });
-  }
+  const batch: MeterBatch = {
+    timestamp: Date.now(),
+    master,
+    samples,
+  };
+  publishMeterBatch(batch);
 };
 
-// METER_INTERVAL_MS 間隔の処理ループを開始する。既に動いていれば何もしない。
 export const startProcessingLoop = (): void => {
   if (timerId !== null) return;
   timerId = self.setInterval(tick, METER_INTERVAL_MS);

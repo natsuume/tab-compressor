@@ -58,22 +58,22 @@ describe('stepTabActivity', () => {
 });
 
 describe('stepRiseHoldSec', () => {
-  it('上げる向きを止める秒数は 20 秒 (小さくなる向きの保留と同じ)', () => {
-    expect(MIXER_ACTIVITY_CONFIG.riseHoldAfterResumeSec).toBe(20);
+  it('上げる向きを止める秒数は 10 秒 (小さくなる向きの保留と同じ)', () => {
+    expect(MIXER_ACTIVITY_CONFIG.riseHoldAfterResumeSec).toBe(10);
   });
 
-  it('休止中の間は、残り秒数を 20 秒に保つ', () => {
-    expect(stepRiseHoldSec(0, 60, false, 0.5)).toBe(20);
-    expect(stepRiseHoldSec(12, 300, false, 0.5)).toBe(20);
+  it('休止中の間は、残り秒数を 10 秒に保つ', () => {
+    expect(stepRiseHoldSec(0, 60, false, 0.5)).toBe(10);
+    expect(stepRiseHoldSec(8, 300, false, 0.5)).toBe(10);
   });
 
   it('休止中でなく、このブロックで音量を計測したなら、残り秒数から経過秒を引く', () => {
-    expect(stepRiseHoldSec(20, 0, true, 0.5)).toBe(19.5);
+    expect(stepRiseHoldSec(10, 0, true, 0.5)).toBe(9.5);
     expect(stepRiseHoldSec(5, 30, true, 1.5)).toBe(3.5);
   });
 
   it('休止中でなくても、このブロックで音量を計測していなければ (ゲート未満など) 残り秒数を減らさない', () => {
-    expect(stepRiseHoldSec(20, 0, false, 0.5)).toBe(20);
+    expect(stepRiseHoldSec(10, 0, false, 0.5)).toBe(10);
     expect(stepRiseHoldSec(7, 10, false, 1.5)).toBe(7);
   });
 
