@@ -843,13 +843,16 @@ export const compensateLevelsBeforeRise = (
 
 // コンプレッサーのカーブを変えたときに、計測済みの音量を新しいカーブを通した場合の値へずらした状態を返す。
 // levelShiftAt は、入力の音量 (dB) での圧縮後の音量の変化 (dB) を返す関数。
-// targetBeforeMakeupDb は compensateLevelsBeforeRise と同じ。
+// targetBeforeMakeupDb は compensateLevelsBeforeRise と同じで、自動 Makeup を動かす前の値を渡す。
+// autoMakeupShiftDb は、同時に動かした自動 Makeup の変化 (dB)。揃える音量は圧縮後の音量 + 自動 Makeup なので、
+// 覚えた自動補正 (levelsBeforeRise) では、カーブによる変化と合わせた分だけを打ち消す。
 // ずらさないと、圧縮を強めて下がった音量を「音源が静かになった」とみなし、小さくなる向きの保留
 // (catchUpDropHoldSec) の間、小さく鳴り続ける。未計測の値は null のままにする。
 export const shiftLoudnessForCurveChange = (
   state: TabLoudnessState,
   levelShiftAt: (inputDb: number) => number,
   targetBeforeMakeupDb: number,
+  autoMakeupShiftDb = 0,
   config: MixerConfig = MIXER_CONFIG,
 ): TabLoudnessState => {
   const shift = (loudnessDb: number | null, inputDb: number | null): number | null =>
@@ -870,7 +873,7 @@ export const shiftLoudnessForCurveChange = (
       loudnessDb: levelsBeforeRise.loudnessDb + shiftBeforeRiseDb,
       autoBalanceGainDb: compensateLevelShift(
         levelsBeforeRise.autoBalanceGainDb,
-        shiftBeforeRiseDb,
+        shiftBeforeRiseDb + autoMakeupShiftDb,
         targetBeforeMakeupDb - levelsBeforeRise.loudnessDb,
         autoGainUpperLimitDb(state, config),
         config,

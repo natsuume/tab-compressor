@@ -1165,6 +1165,26 @@ describe('shiftLoudnessForCurveChange', () => {
       WARMED_UP_INITIAL_STATE,
     );
   });
+
+  it('覚えた自動補正では、カーブによる変化のうち自動 Makeup が補わなかった分だけを打ち消す', () => {
+    const levelsBeforeRise: LevelsBeforeRise = {
+      loudnessDb: -20,
+      inputLoudnessDb: -10,
+      autoBalanceGainDb: -4,
+      elapsedSec: 1,
+      raisedSec: 1,
+      returnHoldSec: 0,
+      sinceRevertSec: 0,
+      awaitingRevert: true,
+    };
+    const state = settledState(-20, { levelsBeforeRise });
+    const shifted = shiftLoudnessForCurveChange(state, levelShiftAt, -24, 3);
+    expect(shifted.levelsBeforeRise).toEqual({
+      ...levelsBeforeRise,
+      loudnessDb: -25,
+      autoBalanceGainDb: -2,
+    });
+  });
 });
 
 describe('静かな区間の後の自動補正 (stepTabLoudness と stepAutoBalanceGain)', () => {

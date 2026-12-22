@@ -573,6 +573,89 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
     expect(Math.abs(outputDb - TARGET_LEVEL_DB)).toBeLessThan(1);
   });
 
+  // -24 dB の音を 8 dB ほど下げる圧縮カーブ。下がる分は自動 Makeup の範囲 (±12 dB) に収まる
+  const MAKEUP_CURVE: CurveShapeParams = { threshold: -34, knee: 0, ratio: 6 };
+
+  // 自動 Makeup を ON にして sourceDb の音を鳴らし、無音 silentSec 秒の間に圧縮のカーブを before から after に
+  // 変え、再開した 1 秒後のスナップショットを返す
+  const resumeWithAutoMakeup = (
+    silentSec: number,
+    sourceDb: number,
+    before: CurveShapeParams,
+    after: CurveShapeParams,
+    overrides: Partial<TabChannelProcessorOptions> = {},
+  ): TabChannelWorkletSnapshot | undefined => {
+    const core = new TabChannelCore(
+      SAMPLE_RATE,
+      createChannelOptions({ autoMakeup: true, curveShape: before, ...overrides }),
+    );
+    feedCompressed(core, 20, sourceDb, before);
+    feedChannelSeconds(core, silentSec, -100);
+    core.handleCommand({
+      type: 'set-compressor',
+      autoMakeup: true,
+      manualMakeupGainDb: 0,
+      curveShape: after,
+    });
+    return feedCompressed(core, 1, sourceDb, after).lastSnapshot;
+  };
+
+  it.each([0, 5, 61])('自動 Makeup が ON なら、%i 秒の無音の後に圧縮を強めて再開しても、1 秒後には目標の 1 dB 以内で鳴る', (silentSec) => {
+    expect(-24 - computeOutputDb(-24, MAKEUP_CURVE)).toBeGreaterThan(5);
+    const snapshot = resumeWithAutoMakeup(silentSec, -24, NO_COMPRESSION, MAKEUP_CURVE);
+    expect(Math.abs((snapshot?.outRmsDb ?? Number.NaN) - TARGET_LEVEL_DB)).toBeLessThan(1);
+  });
+
+  it.each([0, 5, 61])('自動 Makeup が ON なら、%i 秒の無音の後に圧縮を弱めて再開しても、1 秒後には目標の 1 dB 以内で鳴る', (silentSec) => {
+    const snapshot = resumeWithAutoMakeup(silentSec, -24, MAKEUP_CURVE, NO_COMPRESSION);
+    expect(Math.abs((snapshot?.outRmsDb ?? Number.NaN) - TARGET_LEVEL_DB)).toBeLessThan(1);
+  });
+
+  it.each([0, 5, 61])('自動 Makeup が上限で止まるほど強い圧縮を、%i 秒の無音の後に弱めて再開しても、1 秒後には目標の 1 dB 以内で鳴る', (silentSec) => {
+    const veryStrong: CurveShapeParams = { threshold: -45, knee: 0, ratio: 15 };
+    expect(-14 - computeOutputDb(-14, veryStrong)).toBeGreaterThan(20);
+    const snapshot = resumeWithAutoMakeup(silentSec, -14, veryStrong, NO_COMPRESSION);
+    expect(Math.abs((snapshot?.outRmsDb ?? Number.NaN) - TARGET_LEVEL_DB)).toBeLessThan(1);
+  });
+
+  it('自動追従が OFF でも、カーブを変えた分は自動 Makeup がすぐに補い、出力は入力の音量から 1 dB 以上は離れない', () => {
+    const snapshot = resumeWithAutoMakeup(0, -24, NO_COMPRESSION, MAKEUP_CURVE, { autoBalance: false });
+    expect(Math.abs((snapshot?.outRmsDb ?? Number.NaN) - (-24))).toBeLessThan(1);
+  });
+
+  it.each([1, 61])('自動 Makeup がまだ計測していない %i 秒の無音の間に圧縮を弱めても、再開した後に自動 Makeup を下げない', (silentSec) => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ curveShape: MAKEUP_CURVE }));
+    feedCompressed(core, 3, -14, MAKEUP_CURVE);
+    feedChannelSeconds(core, silentSec, -100);
+    // 無音の間に自動 Makeup を ON にし、少し置いてからカーブを変える
+    for (const curveShape of [MAKEUP_CURVE, NO_COMPRESSION]) {
+      core.handleCommand({
+        type: 'set-compressor',
+        autoMakeup: true,
+        manualMakeupGainDb: 0,
+        curveShape,
+      });
+      feedChannelSeconds(core, 0.1, -100);
+    }
+    const { lastSnapshot } = feedCompressed(core, 0.5, -14, NO_COMPRESSION);
+    expect(lastSnapshot?.autoMakeupDb).toBeCloseTo(0, 1);
+  });
+
+  it('長い無音の間に圧縮を強めてからミキサーをリセットしても、再開した 1 秒後には目標の 1 dB 以内で鳴る', () => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ autoMakeup: true }));
+    feedCompressed(core, 5, -24, NO_COMPRESSION);
+    feedChannelSeconds(core, 61, -100);
+    core.handleCommand({
+      type: 'set-compressor',
+      autoMakeup: true,
+      manualMakeupGainDb: 0,
+      curveShape: MAKEUP_CURVE,
+    });
+    core.handleCommand({ type: 'reset-mixer' });
+    const { lastOutput } = feedCompressed(core, 1, -24, MAKEUP_CURVE);
+    expect(Math.abs(outputLevelDb(lastOutput) - TARGET_LEVEL_DB)).toBeLessThan(1);
+  });
+
   it('自動 Makeup を ON から OFF にしても、1.5 秒後には目標の 1 dB 以内に戻る', () => {
     const options = { autoMakeup: true, manualMakeupGainDb: 0, curveShape: NO_COMPRESSION };
     const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions(options));

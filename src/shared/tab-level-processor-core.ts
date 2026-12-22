@@ -1,4 +1,9 @@
-import { INITIAL_AUTO_MAKEUP_STATE, stepAutoMakeup, type AutoMakeupState } from './auto-makeup';
+import {
+  INITIAL_AUTO_MAKEUP_STATE,
+  shiftAutoMakeupForCurveChange,
+  stepAutoMakeup,
+  type AutoMakeupState,
+} from './auto-makeup';
 import { computeOutputDb, type CurveShapeParams } from './compressor-curve';
 import {
   COMPRESSOR_PRE_DELAY_SEC,
@@ -227,8 +232,10 @@ export class MixerChannelGroup {
 // - 音が出ているか (ゲート・完全な無音・初期音量の確定) は、圧縮前の音量で判定する。圧縮後の音は
 //   Makeup で小さい音も持ち上がるため
 // - 揃える音量は、圧縮後の音量 + 自動 Makeup とする。平均するのは圧縮後の音量だけで、自動 Makeup は後から足す
-// - コンプレッサーの設定の変更と自動 Makeup による音量の変化は、大きさがわかっているので自動補正ですぐに
-//   打ち消す。音源の音量の変化とみなすと、下がったときに 10 秒以上小さく鳴り続けるため
+// - コンプレッサーの設定の変更と自動 Makeup による音量の変化は、大きさがわかっているのですぐに打ち消す。
+//   音源の音量の変化とみなすと、下がったときに 10 秒以上小さく鳴り続けるため。カーブを変えた分は、自動 Makeup が
+//   ON なら自動 Makeup を動かし、その範囲に収まらない分だけを自動補正で打ち消す。自動補正だけで打ち消すと、
+//   音が出ていないタブでは上限の 0 dB で切られ、再開した後に自動 Makeup が上がる分だけ小さく鳴るため
 // - コンプレッサーの先読み遅延の分だけ、圧縮前の窓を遅らせて圧縮後の窓と時間の位置を揃える。揃えないと、
 //   鳴り始めにまだ無音を含む圧縮後の窓で、初期音量を実際より低く確定してしまう
 export class TabChannelCore {
@@ -250,10 +257,14 @@ export class TabChannelCore {
   private autoMakeup: boolean;
   private manualMakeupGainDb: number;
   private curveShape: CurveShapeParams;
-  // 計測した音量が無い間にカーブを変えたときの、変える前のカーブ。次に計測できたら自動補正に反映して null に戻す
+  // 計測した音量が無い間にカーブを変えたときの、変える前のカーブ。次に計測できたら自動 Makeup と自動補正に
+  // 反映して null に戻す
   private curveShapeBeforeMeasurement: CurveShapeParams | null = null;
 
   private autoMakeupState: AutoMakeupState = INITIAL_AUTO_MAKEUP_STATE;
+  // 自動 Makeup が、音量を計測できた音で動いたことがあるか。false の間のゲインは初期値で、
+  // 今までのカーブに対する値ではないため、カーブを変えても動かさない
+  private autoMakeupMeasured = false;
   private loudnessState: TabLoudnessState = INITIAL_TAB_LOUDNESS_STATE;
   private autoBalanceGainDb = 0;
   private effectiveOtherWeightSq = 0;
@@ -333,6 +344,7 @@ export class TabChannelCore {
       case 'set-compressor': {
         if (this.autoMakeup !== command.autoMakeup) {
           this.setAutoMakeupState(INITIAL_AUTO_MAKEUP_STATE);
+          this.autoMakeupMeasured = false;
         }
         this.autoMakeup = command.autoMakeup;
         this.manualMakeupGainDb = command.manualMakeupGainDb;
@@ -345,7 +357,6 @@ export class TabChannelCore {
         this.autoBalanceGainDb = 0;
         this.effectiveOtherWeightSq = 0;
         this.allocationGainDb = 0;
-        this.curveShapeBeforeMeasurement = null;
         this.windowAboveGateBlocks = 0;
         this.sourceEnergyRing.reset();
         this.compressedEnergyRing.reset();
@@ -393,10 +404,21 @@ export class TabChannelCore {
     this.autoMakeupState = next;
   }
 
-  // 圧縮カーブを更新し、圧縮後の音量が変わる分を、計測済みの音量と自動補正に反映する。
+  // カーブを変えて圧縮後の音量が levelShiftDb だけ変わる分を、自動 Makeup に反映した状態を返す。
+  // residualDb は、変える前のカーブでの「圧縮前の音量 - 圧縮後の音量」。
+  private autoMakeupStateAfterCurveChange(
+    levelShiftDb: number,
+    residualDb: number,
+  ): AutoMakeupState {
+    return this.autoMakeup && this.autoMakeupMeasured
+      ? shiftAutoMakeupForCurveChange(this.autoMakeupState, levelShiftDb, residualDb)
+      : this.autoMakeupState;
+  }
+
+  // 圧縮カーブを更新し、圧縮後の音量が変わる分を、計測済みの音量・自動 Makeup・自動補正に反映する。
   // カーブが同じなら (スライダーで Makeup だけを動かしたときなど) 何も変えない。
   // 変化は平均の音量を静的カーブに当てて見積もるため、ピークに反応する実際のコンプレッサーとは、強弱の大きい
-  // 音で数 dB ずれることがある (Chrome での計測では最大 2.5 dB)。ずれは普段の時定数の遅い平均が追って消える
+  // 音で数 dB ずれることがある (Chrome での計測では最大 3.0 dB)。ずれは普段の時定数の遅い平均が追って消える
   private setCurveShape(next: CurveShapeParams): void {
     const previous = this.curveShape;
     this.curveShape = next;
@@ -407,25 +429,33 @@ export class TabChannelCore {
     ) {
       return;
     }
-    const { inputLoudnessDb } = this.loudnessState;
-    if (inputLoudnessDb === null) {
+    const { inputLoudnessDb, loudnessDb } = this.loudnessState;
+    if (inputLoudnessDb === null || loudnessDb === null) {
       this.curveShapeBeforeMeasurement ??= previous;
       return;
     }
     const levelShiftAt = (inputDb: number): number =>
       computeOutputDb(inputDb, next) - computeOutputDb(inputDb, previous);
+    const levelShiftDb = levelShiftAt(inputLoudnessDb);
+    const nextAutoMakeupState = this.autoMakeupStateAfterCurveChange(
+      levelShiftDb,
+      inputLoudnessDb - loudnessDb,
+    );
+    const autoMakeupShiftDb = nextAutoMakeupState.gainDb - this.autoMakeupState.gainDb;
     this.compensateAutoBalanceGain(
-      levelShiftAt(inputLoudnessDb),
+      levelShiftDb + autoMakeupShiftDb,
       autoGainUpperLimitDb(this.loudnessState),
     );
     this.loudnessState = shiftLoudnessForCurveChange(
       this.loudnessState,
       levelShiftAt,
       this.targetBeforeMakeupDb(),
+      autoMakeupShiftDb,
     );
+    this.autoMakeupState = nextAutoMakeupState;
   }
 
-  // 計測した音量が無い間に変えたカーブの分を、音量を計測できた時点で自動補正に反映する。
+  // 計測した音量が無い間に変えたカーブの分を、音量を計測できた時点で自動 Makeup と自動補正に反映する。
   // 長い無音で計測した音量を捨てた後も、下げていた自動補正は残る (mixer-activity.ts)。反映しないと、
   // その間に圧縮を強めたタブが、再開した後に小さく鳴り続ける。補正は 0 dB より上げない。
   private applyCurveChangeBeforeMeasurement(): void {
@@ -435,13 +465,19 @@ export class TabChannelCore {
     this.curveShapeBeforeMeasurement = null;
     const levelShiftDb =
       computeOutputDb(inputLoudnessDb, this.curveShape) - computeOutputDb(inputLoudnessDb, previous);
-    const neededGainBeforeChangeDb = this.targetBeforeMakeupDb() - (loudnessDb - levelShiftDb);
+    const loudnessBeforeChangeDb = loudnessDb - levelShiftDb;
+    const neededGainBeforeChangeDb = this.targetBeforeMakeupDb() - loudnessBeforeChangeDb;
+    const nextAutoMakeupState = this.autoMakeupStateAfterCurveChange(
+      levelShiftDb,
+      inputLoudnessDb - loudnessBeforeChangeDb,
+    );
     this.autoBalanceGainDb = compensateLevelShift(
       this.autoBalanceGainDb,
-      levelShiftDb,
+      levelShiftDb + nextAutoMakeupState.gainDb - this.autoMakeupState.gainDb,
       neededGainBeforeChangeDb,
       0,
     );
+    this.autoMakeupState = nextAutoMakeupState;
   }
 
   // compressedChannels は、このタブのコンプレッサーを通り、静的補正 (Chrome の内部メイクアップの打ち消し) を
@@ -468,7 +504,9 @@ export class TabChannelCore {
     const sourceMeanSquare = this.sourceEnergyRing.average(this.preDelayBlocks) ?? 0;
     const compressedMeanSquare = this.compressedEnergyRing.average() ?? 0;
     const sourceDb = meanSquareToDb(sourceMeanSquare);
-    if (this.autoMakeup) {
+    // 計測した音量が無い間に変えたカーブの分は、変える前の自動 Makeup に反映する。反映する前に新しいカーブの音で
+    // 動かすと、変える前の値が範囲の端で切られていたことがわからなくなる
+    if (this.autoMakeup && this.curveShapeBeforeMeasurement === null) {
       this.setAutoMakeupState(
         stepAutoMakeup(this.autoMakeupState, {
           inputMeanSquare: sourceMeanSquare,
@@ -477,7 +515,6 @@ export class TabChannelCore {
         }),
       );
     }
-    const autoMakeupDb = this.autoMakeup ? this.autoMakeupState.gainDb : null;
 
     if (sourceDb >= MIXER_CONFIG.gateDb) {
       this.windowAboveGateBlocks += 1;
@@ -506,6 +543,7 @@ export class TabChannelCore {
       autoBalanceGainDb: this.autoBalanceGainDb,
     });
     this.applyCurveChangeBeforeMeasurement();
+    const autoMakeupDb = this.autoMakeup ? this.autoMakeupState.gainDb : null;
     if (!this.autoBalance && this.loudnessState.levelsBeforeRise !== null) {
       this.loudnessState = { ...this.loudnessState, levelsBeforeRise: null };
     }
@@ -518,6 +556,7 @@ export class TabChannelCore {
       balanceLevelDb !== null
       && sourceDb >= MIXER_CONFIG.gateDb
       && this.loudnessState.loudnessDb !== null;
+    if (this.autoMakeup && measured) this.autoMakeupMeasured = true;
     this.riseHoldSec = stepRiseHoldSec(this.riseHoldSec, this.fullSilenceSec, measured, dtSec);
 
     const rawOtherSq = this.group.otherSoundingWeightSquareSum(this.tabId);

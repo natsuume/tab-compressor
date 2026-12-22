@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AUTO_MAKEUP_CONFIG,
   INITIAL_AUTO_MAKEUP_STATE,
+  shiftAutoMakeupForCurveChange,
   stepAutoMakeup,
   updateExponentialAverage,
   type AutoMakeupMeasurement,
@@ -117,5 +118,24 @@ describe('stepAutoMakeup', () => {
     expect(state).toEqual(stateBefore);
     expect(measurement).toEqual(measurementBefore);
     expect(next).not.toBe(state);
+  });
+});
+
+describe('shiftAutoMakeupForCurveChange', () => {
+  it('圧縮後の音量が下がる分だけゲインを上げ、上がる分だけ下げる', () => {
+    expect(shiftAutoMakeupForCurveChange({ gainDb: 2 }, -5, 2)).toEqual({ gainDb: 7 });
+    expect(shiftAutoMakeupForCurveChange({ gainDb: 7 }, 5, 7)).toEqual({ gainDb: 2 });
+  });
+
+  it('下限と上限を超えない', () => {
+    const { minGainDb, maxGainDb } = AUTO_MAKEUP_CONFIG;
+    expect(shiftAutoMakeupForCurveChange({ gainDb: 8 }, -20, 8).gainDb).toBe(maxGainDb);
+    expect(shiftAutoMakeupForCurveChange({ gainDb: 0 }, 20, 0).gainDb).toBe(minGainDb);
+  });
+
+  it('ゲインが上限か下限で切られているときは、切られる前の値から動かす', () => {
+    const { minGainDb, maxGainDb } = AUTO_MAKEUP_CONFIG;
+    expect(shiftAutoMakeupForCurveChange({ gainDb: maxGainDb }, 15, 20)).toEqual({ gainDb: 5 });
+    expect(shiftAutoMakeupForCurveChange({ gainDb: minGainDb }, -15, -20)).toEqual({ gainDb: -5 });
   });
 });

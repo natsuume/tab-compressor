@@ -37,6 +37,24 @@ export const INITIAL_AUTO_MAKEUP_STATE: AutoMakeupState = {
   gainDb: 0,
 };
 
+// コンプレッサーのカーブを変えて、圧縮後の音量が levelShiftDb だけ変わるときの状態を返す。
+// 自動ゲインは「圧縮前の音量 - 圧縮後の音量」に収束するので、同じ大きさだけ反対向きに動かせば、
+// 計測し直すのを待たずに新しいカーブでの値になる。範囲を超える分は config の下限・上限で切る。
+// residualDb は、変わる前の「圧縮前の音量 - 圧縮後の音量」。ゲインが下限・上限で切られているときは、
+// 切られた値ではなく residualDb から動かす。切られた値から動かすと、圧縮を弱めたときに下がりすぎるため。
+export const shiftAutoMakeupForCurveChange = (
+  state: AutoMakeupState,
+  levelShiftDb: number,
+  residualDb: number,
+  config: AutoMakeupConfig = AUTO_MAKEUP_CONFIG,
+): AutoMakeupState => {
+  const cutAtLimit =
+    (state.gainDb >= config.maxGainDb && residualDb > config.maxGainDb)
+    || (state.gainDb <= config.minGainDb && residualDb < config.minGainDb);
+  const baseGainDb = cutAtLimit ? residualDb : state.gainDb;
+  return { gainDb: clampDb(baseGainDb - levelShiftDb, config.minGainDb, config.maxGainDb) };
+};
+
 export type AutoMakeupMeasurement = {
   // 今回のブロックの入力の平均二乗
   inputMeanSquare: number;
