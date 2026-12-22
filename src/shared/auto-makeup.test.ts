@@ -142,7 +142,16 @@ describe('shiftAutoMakeupForCurveChange', () => {
     expect(shiftAutoMakeupForCurveChange({ gainDb: 0 }, 20, 0).gainDb).toBe(minGainDb);
   });
 
-  it('ゲインが上限か下限で切られているときは、切られる前の値から動かす', () => {
+  it('収束する途中の値からは、新しいカーブで収束する値を通り過ぎない', () => {
+    // 10 dB に収束する途中の 3 dB から、圧縮をやめる (収束する値は 0 dB)
+    expect(shiftAutoMakeupForCurveChange({ gainDb: 3 }, 10, 10)).toEqual({ gainDb: 0 });
+    // 圧縮を半分にする (収束する値は 5 dB)。今の値の方が小さいので動かさない
+    expect(shiftAutoMakeupForCurveChange({ gainDb: 3 }, 5, 10)).toEqual({ gainDb: 3 });
+    // 0 dB に収束する途中の 6 dB から、圧縮を強める (収束する値は 4 dB)。今の値の方が大きいので動かさない
+    expect(shiftAutoMakeupForCurveChange({ gainDb: 6 }, -4, 0)).toEqual({ gainDb: 6 });
+  });
+
+  it('ゲインが上限か下限で切られているときも、新しいカーブで収束する値になる', () => {
     const { minGainDb, maxGainDb } = AUTO_MAKEUP_CONFIG;
     expect(shiftAutoMakeupForCurveChange({ gainDb: maxGainDb }, 15, 20)).toEqual({ gainDb: 5 });
     expect(shiftAutoMakeupForCurveChange({ gainDb: minGainDb }, -15, -20)).toEqual({ gainDb: -5 });

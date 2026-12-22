@@ -264,9 +264,6 @@ export class TabChannelCore {
   private curveShapeBeforeMeasurement: CurveShapeParams | null = null;
 
   private autoMakeupState: AutoMakeupState = INITIAL_AUTO_MAKEUP_STATE;
-  // 自動 Makeup が、音量を計測できた音で動いたことがあるか。false の間のゲインは初期値で、今までのカーブに
-  // 対する値ではないため、カーブを変えたときは変化の分を足さず、音量の平均から求め直す
-  private autoMakeupMeasured = false;
   private loudnessState: TabLoudnessState = INITIAL_TAB_LOUDNESS_STATE;
   private autoBalanceGainDb = 0;
   private effectiveOtherWeightSq = 0;
@@ -399,7 +396,6 @@ export class TabChannelCore {
     this.autoMakeup = enabled;
     if (!enabled || !measured || this.isPlayingNow()) {
       this.setAutoMakeupState(INITIAL_AUTO_MAKEUP_STATE);
-      this.autoMakeupMeasured = false;
       if (enabled && !measured) this.curveShapeBeforeMeasurement ??= this.curveShape;
       return;
     }
@@ -411,7 +407,6 @@ export class TabChannelCore {
       autoGainUpperLimitDb(this.loudnessState),
     );
     this.autoMakeupState = next;
-    this.autoMakeupMeasured = true;
   }
 
   // 自動 Makeup の状態を更新し、ゲインが変わった分を自動補正で打ち消す。計測済みの音量を更新する前に呼ぶ。
@@ -436,14 +431,14 @@ export class TabChannelCore {
 
   // カーブを変えて圧縮後の音量が levelShiftDb だけ変わる分を、自動 Makeup に反映した状態を返す。
   // residualDb は、変える前のカーブでの「圧縮前の音量 - 圧縮後の音量」。
-  // 再生中は、今の値を変化の分だけ動かして、音量が急に変わらないようにする。音が止まっている間は、音量の平均から
-  // 求め直す。収束する途中で止まった値に変化の分を足すと、新しいカーブに合わない値で再開してしまうため
+  // 再生中は、今の値を変化の分だけ動かして、音量が急に変わらないようにする。音が止まっている間は、再開したときに
+  // 収束した値で鳴るよう、音量の平均から求め直す
   private autoMakeupStateAfterCurveChange(
     levelShiftDb: number,
     residualDb: number,
   ): AutoMakeupState {
     if (!this.autoMakeup) return this.autoMakeupState;
-    return this.autoMakeupMeasured && this.isPlayingNow()
+    return this.isPlayingNow()
       ? shiftAutoMakeupForCurveChange(this.autoMakeupState, levelShiftDb, residualDb)
       : settledAutoMakeupState(residualDb - levelShiftDb);
   }
@@ -496,9 +491,6 @@ export class TabChannelCore {
   // その間に圧縮を強めたタブが、再開した後に小さく鳴り続ける。補正は 0 dB より上げない。
   // 自動 Makeup は、変える前の値に変化の分を足すのではなく、計測した音量から求め直す。圧縮で下がる量は音量に
   // よって違い、再開した音の音量が前と違うと、前の値が合わないため。
-  // 自動補正で打ち消す分は、変える前の値との差で求める。変える前の値も同じ音量で求めた値とするが、残っている
-  // 値の方が大きければ (前より小さい音で再開したときなど) その値を使う。求め直して自動 Makeup が下がる分を
-  // 自動補正に移さないと、設定を変えなかったときより小さく鳴るため
   private applyCurveChangeBeforeMeasurement(): void {
     const previous = this.curveShapeBeforeMeasurement;
     const { inputLoudnessDb, loudnessDb } = this.loudnessState;
@@ -507,21 +499,13 @@ export class TabChannelCore {
     const levelShiftDb =
       computeOutputDb(inputLoudnessDb, this.curveShape) - computeOutputDb(inputLoudnessDb, previous);
     const loudnessBeforeChangeDb = loudnessDb - levelShiftDb;
-    const previousAutoMakeupDb =
-      this.autoMakeup && this.autoMakeupMeasured
-        ? Math.max(
-          this.autoMakeupState.gainDb,
-          settledAutoMakeupState(inputLoudnessDb - loudnessBeforeChangeDb).gainDb,
-        )
-        : this.autoMakeupState.gainDb;
     const nextAutoMakeupState = this.autoMakeup
       ? settledAutoMakeupState(inputLoudnessDb - loudnessDb)
       : this.autoMakeupState;
-    const neededGainBeforeChangeDb =
-      this.targetLevelDb - previousAutoMakeupDb - loudnessBeforeChangeDb;
+    const neededGainBeforeChangeDb = this.targetBeforeMakeupDb() - loudnessBeforeChangeDb;
     this.autoBalanceGainDb = compensateSettingChange(
       this.autoBalanceGainDb,
-      levelShiftDb + nextAutoMakeupState.gainDb - previousAutoMakeupDb,
+      levelShiftDb + nextAutoMakeupState.gainDb - this.autoMakeupState.gainDb,
       neededGainBeforeChangeDb,
       0,
     );
@@ -604,7 +588,6 @@ export class TabChannelCore {
       balanceLevelDb !== null
       && sourceDb >= MIXER_CONFIG.gateDb
       && this.loudnessState.loudnessDb !== null;
-    if (this.autoMakeup && measured) this.autoMakeupMeasured = true;
     this.riseHoldSec = stepRiseHoldSec(this.riseHoldSec, this.fullSilenceSec, measured, dtSec);
 
     const rawOtherSq = this.group.otherSoundingWeightSquareSum(this.tabId);

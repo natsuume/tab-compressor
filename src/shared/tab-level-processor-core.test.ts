@@ -729,6 +729,43 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
     expect(Math.abs(outputLevelDb(lastOutput) - TARGET_LEVEL_DB)).toBeLessThan(1);
   });
 
+  it('自動 Makeup が収束する前に、再生しながら圧縮を弱めても、1 秒後には目標の 1 dB 以内に戻る', () => {
+    const core = new TabChannelCore(
+      SAMPLE_RATE,
+      createChannelOptions({ autoMakeup: true, curveShape: MAKEUP_CURVE }),
+    );
+    feedCompressed(core, 0.5, -14, MAKEUP_CURVE);
+    core.handleCommand({
+      type: 'set-compressor',
+      autoMakeup: true,
+      manualMakeupGainDb: 0,
+      curveShape: NO_COMPRESSION,
+    });
+    const { lastSnapshot, lastOutput } = feedCompressed(core, 1, -14, NO_COMPRESSION);
+    expect(lastSnapshot?.autoMakeupDb).toBeGreaterThan(-0.1);
+    expect(Math.abs(outputLevelDb(lastOutput) - TARGET_LEVEL_DB)).toBeLessThan(1);
+  });
+
+  it('再生しながら自動 Makeup を ON にして圧縮も強めたときは、圧縮で下がる分だけをすぐに補う', () => {
+    const core = new TabChannelCore(
+      SAMPLE_RATE,
+      createChannelOptions({ autoBalance: false, curveShape: WEAK_CURVE }),
+    );
+    const before = outputLevelDb(feedCompressed(core, 5, -2, WEAK_CURVE).lastOutput);
+    core.handleCommand({
+      type: 'set-compressor',
+      autoMakeup: true,
+      manualMakeupGainDb: 0,
+      curveShape: { threshold: -14, knee: 10, ratio: 3 },
+    });
+    const { lastSnapshot } = feedCompressed(core, 0.1, -2, { threshold: -14, knee: 10, ratio: 3 });
+    const shiftDb =
+      computeOutputDb(-2, WEAK_CURVE) - computeOutputDb(-2, { threshold: -14, knee: 10, ratio: 3 });
+    expect(before).toBeCloseTo(computeOutputDb(-2, WEAK_CURVE), 1);
+    expect(lastSnapshot?.autoMakeupDb).toBeGreaterThan(shiftDb - 0.1);
+    expect(lastSnapshot?.autoMakeupDb).toBeLessThan(shiftDb + 0.5);
+  });
+
   it('再生中に自動 Makeup を ON にしたときは、0 dB から徐々に動かす', () => {
     const core = new TabChannelCore(
       SAMPLE_RATE,

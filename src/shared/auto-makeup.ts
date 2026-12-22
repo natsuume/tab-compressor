@@ -44,22 +44,25 @@ export const settledAutoMakeupState = (
   config: AutoMakeupConfig = AUTO_MAKEUP_CONFIG,
 ): AutoMakeupState => ({ gainDb: clampDb(residualDb, config.minGainDb, config.maxGainDb) });
 
-// コンプレッサーのカーブを変えて、圧縮後の音量が levelShiftDb だけ変わるときの状態を返す。
-// 自動ゲインは「圧縮前の音量 - 圧縮後の音量」に収束するので、同じ大きさだけ反対向きに動かせば、
-// 計測し直すのを待たずに新しいカーブでの値になる。範囲を超える分は config の下限・上限で切る。
-// residualDb は、変わる前の「圧縮前の音量 - 圧縮後の音量」。ゲインが下限・上限で切られているときは、
-// 切られた値ではなく residualDb から動かす。切られた値から動かすと、圧縮を弱めたときに下がりすぎるため。
+// 再生中にコンプレッサーのカーブを変えて、圧縮後の音量が levelShiftDb だけ変わるときの状態を返す。
+// 自動ゲインは「圧縮前の音量 - 圧縮後の音量」に収束するので、同じ大きさだけ反対向きに動かす。
+// residualDb は、変わる前の「圧縮前の音量 - 圧縮後の音量」。
+// ただし、動かす向きに、新しいカーブで収束する値 (settledAutoMakeupState) を通り過ぎない。収束する途中の値や
+// 下限・上限で切られた値を全量動かすと、新しいカーブに合わない値になり、圧縮を弱めたときに小さく鳴るため。
 export const shiftAutoMakeupForCurveChange = (
   state: AutoMakeupState,
   levelShiftDb: number,
   residualDb: number,
   config: AutoMakeupConfig = AUTO_MAKEUP_CONFIG,
 ): AutoMakeupState => {
-  const cutAtLimit =
-    (state.gainDb >= config.maxGainDb && residualDb > config.maxGainDb)
-    || (state.gainDb <= config.minGainDb && residualDb < config.minGainDb);
-  const baseGainDb = cutAtLimit ? residualDb : state.gainDb;
-  return { gainDb: clampDb(baseGainDb - levelShiftDb, config.minGainDb, config.maxGainDb) };
+  const settledGainDb = settledAutoMakeupState(residualDb - levelShiftDb, config).gainDb;
+  const shiftedGainDb = clampDb(state.gainDb - levelShiftDb, config.minGainDb, config.maxGainDb);
+  return {
+    gainDb:
+      levelShiftDb > 0
+        ? Math.max(shiftedGainDb, Math.min(state.gainDb, settledGainDb))
+        : Math.min(shiftedGainDb, Math.max(state.gainDb, settledGainDb)),
+  };
 };
 
 export type AutoMakeupMeasurement = {
