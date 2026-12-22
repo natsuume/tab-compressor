@@ -622,12 +622,18 @@ export class TabChannelCore {
       this.autoBalanceGainDb = 0;
     }
 
+    // 計測した音量が無い間にカーブを変えた後、反映を待つ間は、前のカーブに合わせた自動 Makeup で音を持ち上げない。
+    // 圧縮を弱めていると、再開してから音量を計測できるまでの約 40 ms の間、大きすぎる音が出るため
+    const appliedAutoMakeupDb =
+      this.curveShapeBeforeMeasurement === null
+        ? this.autoMakeupState.gainDb
+        : Math.min(this.autoMakeupState.gainDb, 0);
     const targetLinearGain = computeChannelLinearGain({
       ratioPercent: this.ratioPercent,
       autoBalance: this.autoBalance,
       autoBalanceGainDb: this.autoBalanceGainDb,
       allocationGainDb: this.allocationGainDb,
-      makeupGainDb: this.manualMakeupGainDb + (autoMakeupDb ?? 0),
+      makeupGainDb: this.manualMakeupGainDb + appliedAutoMakeupDb,
     });
 
     const estimatedOutputDb =

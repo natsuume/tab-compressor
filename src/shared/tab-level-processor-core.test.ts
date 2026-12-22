@@ -716,6 +716,25 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
     expect(lastSnapshot?.autoMakeupDb).toBeLessThan(2);
   });
 
+  it('長い無音の間に圧縮を弱めて再開した直後も、元の音より大きくは鳴らさない', () => {
+    const veryStrong: CurveShapeParams = { threshold: -45, knee: 0, ratio: 15 };
+    const core = new TabChannelCore(
+      SAMPLE_RATE,
+      createChannelOptions({ autoMakeup: true, curveShape: veryStrong }),
+    );
+    feedCompressed(core, 14, -14, veryStrong);
+    feedChannelSeconds(core, 61, -100);
+    core.handleCommand({
+      type: 'set-compressor',
+      autoMakeup: true,
+      manualMakeupGainDb: 0,
+      curveShape: NO_COMPRESSION,
+    });
+    feedChannelSeconds(core, 2, -100);
+    const { snapshots } = feedCompressed(core, 0.3, -14, NO_COMPRESSION);
+    expect(maxOutputDb(snapshots)).toBeLessThan(-14 + 0.5);
+  });
+
   it('自動追従が OFF でも、カーブを変えた分は自動 Makeup がすぐに補い、出力は入力の音量から 1 dB 以上は離れない', () => {
     const snapshot = resumeWithAutoMakeup(0, -24, NO_COMPRESSION, MAKEUP_CURVE, { autoBalance: false });
     expect(Math.abs((snapshot?.outRmsDb ?? Number.NaN) - (-24))).toBeLessThan(1);
