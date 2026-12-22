@@ -494,27 +494,29 @@ export class TabChannelCore {
       this.gainBeforeCurveChange = this.lastAppliedGain;
       this.maxGainReductionDb = this.lastAppliedGain.gainReductionDb;
       this.resumedAfterSilence = false;
-    } else {
-      this.loudnessEstimated = true;
     }
     const { inputLoudnessDb, loudnessDb } = this.loudnessState;
     if (inputLoudnessDb === null || loudnessDb === null) {
       this.curveShapeBeforeMeasurement ??= previous;
       return;
     }
+    if (!this.isPlayingNow()) this.loudnessEstimated = true;
     // 音量が大きく変わった直後と、短い大きな音の前の値を覚えている間は、平均に変わる前と後の音が混ざっていて、
-    // 圧縮量の比を正しく求められない
-    const { catchUpDirection, dropPendingSec, levelsBeforeRise } = this.loudnessState;
-    const averagesSettled =
-      catchUpDirection === null && dropPendingSec === 0 && levelsBeforeRise === null;
+    // 圧縮量の比を正しく求められない。小さくなる向きの保留中は、平均を据え置いているので求められる
+    const { catchUpDirection, levelsBeforeRise } = this.loudnessState;
+    const averagesSettled = catchUpDirection === null && levelsBeforeRise === null;
     const compressionScale = averagesSettled
       ? measureCompressionScale(
         { inputLoudnessDb, loudnessDb },
         computeOutputDb(inputLoudnessDb, previous),
       )
       : 1;
-    const levelShiftAt = (inputDb: number): number =>
-      compressionScale * (computeOutputDb(inputDb, next) - computeOutputDb(inputDb, previous));
+    // 圧縮を強める向きでは、カーブより大きく下がるとは見込まない。変える前の比がそのまま続くとは限らず、
+    // 大きく見込むとゲインを上げすぎるため
+    const levelShiftAt = (inputDb: number): number => {
+      const curveShiftDb = computeOutputDb(inputDb, next) - computeOutputDb(inputDb, previous);
+      return curveShiftDb * (curveShiftDb < 0 ? Math.min(1, compressionScale) : compressionScale);
+    };
     const levelShiftDb = levelShiftAt(inputLoudnessDb);
     const nextAutoMakeupState = this.autoMakeupStateAfterCurveChange(
       levelShiftDb,

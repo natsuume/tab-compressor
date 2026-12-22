@@ -542,6 +542,68 @@ describe('TabChannelCore: タブごとのコンプレッサーを通した後の
     expect(Math.abs(outputLevelDb(lastOutput) - targetLevelDb)).toBeLessThan(1);
   });
 
+  it('カーブより 3 dB 大きく圧縮される音で圧縮を強めても、目標を 1 dB 以上は上回らない', () => {
+    const light: CurveShapeParams = { threshold: -18, knee: 0, ratio: 4 };
+    const strong: CurveShapeParams = { threshold: -30, knee: 0, ratio: 10 };
+    // 目標の音量を下げ、補正が上限 (+6 dB) に当たらないようにする
+    const targetLevelDb = -38;
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ curveShape: light, targetLevelDb }));
+    feedChannelSeconds(core, 25, -14, { compressedDb: computeOutputDb(-14, light) - 3 });
+    core.handleCommand({
+      type: 'set-compressor',
+      attackMs: 5,
+      autoMakeup: false,
+      manualMakeupGainDb: 0,
+      curveShape: strong,
+    });
+    const { snapshots } = feedChannelSeconds(core, 3, -14, {
+      compressedDb: computeOutputDb(-14, strong) - 3,
+    });
+    expect(Math.max(...snapshots.map((snapshot) => snapshot.outRmsDb))).toBeLessThan(targetLevelDb + 1);
+  });
+
+  it('小さくなる向きの保留中に圧縮をやめても、元の音量に戻ると 1 秒後には目標の 1 dB 以内で鳴る', () => {
+    const curveShape: CurveShapeParams = { threshold: -34, knee: 0, ratio: 4 };
+    const targetLevelDb = -34;
+    // Attack が遅く、カーブほどには圧縮されない音
+    const core = new TabChannelCore(
+      SAMPLE_RATE,
+      createChannelOptions({ curveShape, targetLevelDb, attackMs: 200 }),
+    );
+    feedChannelSeconds(core, 25, -14, { compressedDb: -20 });
+    feedChannelSeconds(core, 1, -36, { compressedDb: -36 });
+    core.handleCommand({
+      type: 'set-compressor',
+      attackMs: 200,
+      autoMakeup: false,
+      manualMakeupGainDb: 0,
+      curveShape: NO_COMPRESSION,
+    });
+    const { lastOutput } = feedChannelSeconds(core, 1, -14);
+    expect(Math.abs(outputLevelDb(lastOutput) - targetLevelDb)).toBeLessThan(1);
+  });
+
+  it('Attack が遅いタブで、長い無音の間に圧縮を強めても、再開した 3 秒後には目標の 1 dB 以内で鳴る', () => {
+    const curveShape: CurveShapeParams = { threshold: -40, knee: 10, ratio: 12 };
+    const settledDb = computeOutputDb(-14, curveShape);
+    const core = new TabChannelCore(
+      SAMPLE_RATE,
+      createChannelOptions({ targetLevelDb: -40, attackMs: 1000 }),
+    );
+    feedChannelSeconds(core, 5, -14);
+    feedChannelSeconds(core, 61, -100);
+    core.handleCommand({
+      type: 'set-compressor',
+      attackMs: 1000,
+      autoMakeup: false,
+      manualMakeupGainDb: 0,
+      curveShape,
+    });
+    feedChannelSeconds(core, 0.1, -100);
+    const snapshots = feedWhileCompressing(core, -14, settledDb, 1, 2);
+    expect(Math.abs((snapshots.at(-1)?.outRmsDb ?? Number.NaN) - -40)).toBeLessThan(1);
+  });
+
   it('Attack が遅いタブで、止まっている間に圧縮を強めても、再開した後に目標を 1 dB 以上は上回り続けない', () => {
     const curveShape: CurveShapeParams = { threshold: -40, knee: 10, ratio: 12 };
     const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ attackMs: 1000 }));
