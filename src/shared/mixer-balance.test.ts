@@ -1122,13 +1122,24 @@ describe('measureBalanceLevelDb', () => {
 
 describe('compensateLevelShift', () => {
   it('揃える音量が変わる分だけ、自動補正を反対向きに動かす', () => {
-    expect(compensateLevelShift(-4, 3)).toBe(-7);
-    expect(compensateLevelShift(-4, -3)).toBe(-1);
+    expect(compensateLevelShift(-4, 3, -4)).toBe(-7);
+    expect(compensateLevelShift(-4, -3, -4)).toBe(-1);
   });
 
   it('自動補正の範囲を超えない', () => {
-    expect(compensateLevelShift(4, -10)).toBe(MIXER_CONFIG.maxAutoGainDb);
-    expect(compensateLevelShift(-20, 10)).toBe(MIXER_CONFIG.minAutoGainDb);
+    expect(compensateLevelShift(4, -10, 4)).toBe(MIXER_CONFIG.maxAutoGainDb);
+    expect(compensateLevelShift(-20, 10, -20)).toBe(MIXER_CONFIG.minAutoGainDb);
+  });
+
+  it('範囲の端で止まっているときは、必要な補正から動かす', () => {
+    // 必要な補正 +10 dB に対して +6 dB で止まっている
+    expect(compensateLevelShift(6, 8, 10)).toBe(2);
+    expect(compensateLevelShift(6, 3, 10)).toBe(6);
+    expect(compensateLevelShift(-24, -8, -30)).toBe(-22);
+  });
+
+  it('上げている途中で端に届いていないときは、今の補正から動かす', () => {
+    expect(compensateLevelShift(1, 3, 10)).toBe(-2);
   });
 });
 
@@ -1143,12 +1154,12 @@ describe('shiftLoudnessForCurveChange', () => {
       recentInputLoudnessDb: 0,
       dropPendingSec: 2,
     });
-    const shifted = shiftLoudnessForCurveChange(state, levelShiftAt);
+    const shifted = shiftLoudnessForCurveChange(state, levelShiftAt, -24);
     expect(shifted).toEqual({ ...state, loudnessDb: -25, recentLoudnessDb: -30 });
   });
 
   it('未計測なら何も変えない', () => {
-    expect(shiftLoudnessForCurveChange(WARMED_UP_INITIAL_STATE, levelShiftAt)).toEqual(
+    expect(shiftLoudnessForCurveChange(WARMED_UP_INITIAL_STATE, levelShiftAt, -24)).toEqual(
       WARMED_UP_INITIAL_STATE,
     );
   });

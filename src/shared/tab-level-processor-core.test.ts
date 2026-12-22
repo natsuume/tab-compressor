@@ -527,6 +527,21 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
     expect(Math.abs(outputLevelDb(lastOutput) - reachableDb)).toBeLessThan(1);
   });
 
+  it('補正が上限で止まるほど圧縮を強めてから元に戻しても、1 秒後には目標の 1 dB 以内に戻る', () => {
+    const sourceDb = -20;
+    const veryStrong: CurveShapeParams = { threshold: -50, knee: 10, ratio: 20 };
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ curveShape: WEAK_CURVE }));
+    feedCompressed(core, 5, sourceDb, WEAK_CURVE);
+
+    setCurve(core, veryStrong);
+    const strengthened = feedCompressed(core, 2, sourceDb, veryStrong);
+    expect(strengthened.lastSnapshot?.mixerAutoDb).toBeCloseTo(6, 1);
+
+    setCurve(core, WEAK_CURVE);
+    const { lastOutput } = feedCompressed(core, 1, sourceDb, WEAK_CURVE);
+    expect(Math.abs(outputLevelDb(lastOutput) - TARGET_LEVEL_DB)).toBeLessThan(1);
+  });
+
   it('自動 Makeup を ON から OFF にしても、1.5 秒後には目標の 1 dB 以内に戻る', () => {
     const options = { autoMakeup: true, manualMakeupGainDb: 0, curveShape: NO_COMPRESSION };
     const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions(options));

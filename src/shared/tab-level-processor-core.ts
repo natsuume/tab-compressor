@@ -356,16 +356,40 @@ export class TabChannelCore {
     }
   }
 
+  // 平均した音量 (自動 Makeup を足す前) で表した目標の音量。自動 Makeup が OFF の間、ゲインは 0 dB になっている
+  private targetBeforeMakeupDb(): number {
+    return this.targetLevelDb - this.autoMakeupState.gainDb;
+  }
+
+  // 揃える音量が levelShiftDb だけ変わる分を、自動補正で打ち消す。計測済みの音量と自動 Makeup を更新する前に呼ぶ。
+  private compensateAutoBalanceGain(levelShiftDb: number): void {
+    const { loudnessDb } = this.loudnessState;
+    const neededGainDb =
+      loudnessDb === null ? this.autoBalanceGainDb : this.targetBeforeMakeupDb() - loudnessDb;
+    this.autoBalanceGainDb = compensateLevelShift(
+      this.autoBalanceGainDb,
+      levelShiftDb,
+      neededGainDb,
+    );
+  }
+
   // 自動 Makeup の状態を更新し、ゲインが変わった分を自動補正で打ち消す。
   private setAutoMakeupState(next: AutoMakeupState): void {
     const levelShiftDb = next.gainDb - this.autoMakeupState.gainDb;
+    const targetBeforeMakeupDb = this.targetBeforeMakeupDb();
+    this.compensateAutoBalanceGain(levelShiftDb);
+    this.loudnessState = compensateLevelsBeforeRise(
+      this.loudnessState,
+      levelShiftDb,
+      targetBeforeMakeupDb,
+    );
     this.autoMakeupState = next;
-    this.autoBalanceGainDb = compensateLevelShift(this.autoBalanceGainDb, levelShiftDb);
-    this.loudnessState = compensateLevelsBeforeRise(this.loudnessState, levelShiftDb);
   }
 
   // 圧縮カーブを更新し、圧縮後の音量が変わる分を、計測済みの音量と自動補正に反映する。
   // カーブが同じなら (スライダーで Makeup だけを動かしたときなど) 何も変えない。
+  // 変化は平均の音量を静的カーブに当てて見積もるため、ピークに反応する実際のコンプレッサーとは、強弱の大きい
+  // 音で数 dB ずれることがある (Chrome での計測では最大 2.5 dB)。ずれは普段の時定数の遅い平均が追って消える
   private setCurveShape(next: CurveShapeParams): void {
     const previous = this.curveShape;
     this.curveShape = next;
@@ -380,10 +404,11 @@ export class TabChannelCore {
     }
     const levelShiftAt = (inputDb: number): number =>
       computeOutputDb(inputDb, next) - computeOutputDb(inputDb, previous);
-    this.loudnessState = shiftLoudnessForCurveChange(this.loudnessState, levelShiftAt);
-    this.autoBalanceGainDb = compensateLevelShift(
-      this.autoBalanceGainDb,
-      levelShiftAt(inputLoudnessDb),
+    this.compensateAutoBalanceGain(levelShiftAt(inputLoudnessDb));
+    this.loudnessState = shiftLoudnessForCurveChange(
+      this.loudnessState,
+      levelShiftAt,
+      this.targetBeforeMakeupDb(),
     );
   }
 

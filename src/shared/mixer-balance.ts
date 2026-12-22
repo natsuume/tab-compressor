@@ -791,17 +791,29 @@ export const measureBalanceLevelDb = (compressedMeanSquare: number): number | nu
 // コンプレッサーの設定の変更や自動 Makeup で、揃える音量が levelShiftDb だけ変わるときの自動補正を返す。
 // 同じ大きさだけ反対向きに動かすので、変更の前後で出力の音量は変わらない。
 // 音源の音量の変化と違って変化の大きさがわかっているため、上げる向きの速さの上限は掛けない。
+// neededGainDb は、変わる前の音量を目標に揃えるのに必要な補正 (範囲を掛ける前の、目標の音量 - 揃える音量)。
+// 自動補正が範囲の端で止まっているときは、止まった値ではなく neededGainDb から動かす。止まった値から
+// 動かすと、圧縮を強めてから元に戻したときなどに補正が必要以上に下がり、上げ直す間小さく鳴るため。
 export const compensateLevelShift = (
   autoBalanceGainDb: number,
   levelShiftDb: number,
+  neededGainDb: number,
   config: MixerConfig = MIXER_CONFIG,
-): number =>
-  clampDb(autoBalanceGainDb - levelShiftDb, config.minAutoGainDb, config.maxAutoGainDb);
+): number => {
+  const { minAutoGainDb, maxAutoGainDb } = config;
+  const stoppedAtLimit =
+    (autoBalanceGainDb >= maxAutoGainDb && neededGainDb > maxAutoGainDb)
+    || (autoBalanceGainDb <= minAutoGainDb && neededGainDb < minAutoGainDb);
+  const baseGainDb = stoppedAtLimit ? neededGainDb : autoBalanceGainDb;
+  return clampDb(baseGainDb - levelShiftDb, minAutoGainDb, maxAutoGainDb);
+};
 
 // 覚えた自動補正 (levelsBeforeRise) に compensateLevelShift を適用した状態を返す。
+// targetBeforeMakeupDb は、平均した音量 (自動 Makeup を足す前) で表した目標の音量 (目標の音量 - 自動 Makeup)。
 export const compensateLevelsBeforeRise = (
   state: TabLoudnessState,
   levelShiftDb: number,
+  targetBeforeMakeupDb: number,
   config: MixerConfig = MIXER_CONFIG,
 ): TabLoudnessState => {
   const { levelsBeforeRise } = state;
@@ -813,6 +825,7 @@ export const compensateLevelsBeforeRise = (
       autoBalanceGainDb: compensateLevelShift(
         levelsBeforeRise.autoBalanceGainDb,
         levelShiftDb,
+        targetBeforeMakeupDb - levelsBeforeRise.loudnessDb,
         config,
       ),
     },
@@ -821,11 +834,13 @@ export const compensateLevelsBeforeRise = (
 
 // コンプレッサーのカーブを変えたときに、計測済みの音量を新しいカーブを通した場合の値へずらした状態を返す。
 // levelShiftAt は、入力の音量 (dB) での圧縮後の音量の変化 (dB) を返す関数。
+// targetBeforeMakeupDb は compensateLevelsBeforeRise と同じ。
 // ずらさないと、圧縮を強めて下がった音量を「音源が静かになった」とみなし、小さくなる向きの保留
 // (catchUpDropHoldSec) の間、小さく鳴り続ける。未計測の値は null のままにする。
 export const shiftLoudnessForCurveChange = (
   state: TabLoudnessState,
   levelShiftAt: (inputDb: number) => number,
+  targetBeforeMakeupDb: number,
   config: MixerConfig = MIXER_CONFIG,
 ): TabLoudnessState => {
   const shift = (loudnessDb: number | null, inputDb: number | null): number | null =>
@@ -839,17 +854,19 @@ export const shiftLoudnessForCurveChange = (
   const { levelsBeforeRise } = state;
   if (levelsBeforeRise === null) return shifted;
   const shiftBeforeRiseDb = levelShiftAt(levelsBeforeRise.inputLoudnessDb);
-  return compensateLevelsBeforeRise(
-    {
-      ...shifted,
-      levelsBeforeRise: {
-        ...levelsBeforeRise,
-        loudnessDb: levelsBeforeRise.loudnessDb + shiftBeforeRiseDb,
-      },
+  return {
+    ...shifted,
+    levelsBeforeRise: {
+      ...levelsBeforeRise,
+      loudnessDb: levelsBeforeRise.loudnessDb + shiftBeforeRiseDb,
+      autoBalanceGainDb: compensateLevelShift(
+        levelsBeforeRise.autoBalanceGainDb,
+        shiftBeforeRiseDb,
+        targetBeforeMakeupDb - levelsBeforeRise.loudnessDb,
+        config,
+      ),
     },
-    shiftBeforeRiseDb,
-    config,
-  );
+  };
 };
 
 // 他タブの発音状態から求めた重み二乗和 (Σ_{j != self} w_j^2) を滑らかに追従する時定数 (秒)。
