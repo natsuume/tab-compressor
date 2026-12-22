@@ -235,7 +235,8 @@ export class TabChannelCore {
   private allocationGainDb = 0;
   private fullSilenceSec = 0;
   private riseHoldSec = 0;
-  private aboveGateBlocks = 0;
+  // 窓 (40 ms) の平均エネルギーがゲート以上のブロックが続いている数。初期音量を確定する判定に使う
+  private windowAboveGateBlocks = 0;
 
   private currentLinearGain: number;
   private framesSinceSnapshot = 0;
@@ -301,7 +302,7 @@ export class TabChannelCore {
         this.autoBalanceGainDb = 0;
         this.effectiveOtherWeightSq = 0;
         this.allocationGainDb = 0;
-        this.aboveGateBlocks = 0;
+        this.windowAboveGateBlocks = 0;
         this.energyRing.reset();
         this.group.updateChannel(this.tabId, 1, false);
         break;
@@ -327,25 +328,26 @@ export class TabChannelCore {
     const inputStats = measureMultiChannelStats(inputChannels);
     this.energyRing.push(inputStats.meanSquare);
 
-    if (meanSquareToDb(inputStats.meanSquare) >= MIXER_CONFIG.gateDb) {
-      this.aboveGateBlocks += 1;
-    } else {
-      this.aboveGateBlocks = 0;
-    }
-
     const windowMeanSquare = this.energyRing.average(0) ?? 0;
     const rawWindowDb = meanSquareToDb(windowMeanSquare);
+    if (rawWindowDb >= MIXER_CONFIG.gateDb) {
+      this.windowAboveGateBlocks += 1;
+    } else {
+      this.windowAboveGateBlocks = 0;
+    }
     const activity = stepTabActivity(this.fullSilenceSec, rawWindowDb, dtSec);
     this.fullSilenceSec = activity.fullSilenceSec;
     if (activity.becameInactive) {
       this.loudnessState = INITIAL_TAB_LOUDNESS_STATE;
       this.autoBalanceGainDb = Math.min(this.autoBalanceGainDb, 0);
-      this.aboveGateBlocks = 0;
+      this.windowAboveGateBlocks = 0;
     }
 
-    // 初回発音時はエネルギー窓 (40 ms) が音で満たされてから初期音量を確定する。
+    // 初回発音時は、窓の平均がゲート以上の状態が窓の長さ (40 ms) 分続き、窓が鳴り始めた後の音で
+    // 入れ替わってから初期音量を確定する。ブロックごとではなく窓の平均で見るため、窓より短い無音を
+    // 挟み続ける断続的な音でも確定できる。
     const onsetReady =
-      this.loudnessState.loudnessDb !== null || this.aboveGateBlocks >= this.windowBlocks;
+      this.loudnessState.loudnessDb !== null || this.windowAboveGateBlocks >= this.windowBlocks;
     const measuredDb = onsetReady && windowMeanSquare > 0 ? rawWindowDb : null;
     this.loudnessState = stepTabLoudness(this.loudnessState, {
       inputDb: measuredDb ?? DB_FLOOR,

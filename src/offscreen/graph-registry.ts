@@ -170,6 +170,12 @@ export const setStreamForTab = async (
     if (workletLoaded.status === 'rejected') {
       throw workletLoaded.reason;
     }
+    // worklet の読み込みを待つ間にキャプチャが終わっていると、ended イベントは監視
+    // (watchStreamLifecycle) を付ける前に過ぎている。音の出ないグラフを登録しないよう失敗として扱う。
+    // ここから監視を付けるまでの間には await が無いので、この後に終わった場合は監視が捕まえる
+    if (stream.getAudioTracks().some((track) => track.readyState === 'ended')) {
+      throw new Error('tab capture ended before the graph was created');
+    }
     const bus = ensureMasterBus(ctx);
     graph = createTabAudioGraph(ctx, bus, stream, {
       tabId,

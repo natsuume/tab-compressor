@@ -171,22 +171,25 @@ const loadAutoEnableStateForUntouchedTab = async (
   }
 };
 
+const valueOrDefault = <T>(result: PromiseSettledResult<T>, fallback: T, label: string): T => {
+  if (result.status === 'fulfilled') return result.value;
+  console.warn(`[tab-volume-balancer] ${label} load failed`, result.reason);
+  return fallback;
+};
+
+// 設定ごとに読み込みの失敗を既定値に置き換える。1 つの読み込みの失敗で、読めたほかの設定
+// (保存した比率 0% など) まで既定値に戻さないため。
 const loadStreamInitSettings = async (tabId: number) => {
-  try {
-    const [ratioPercent, master, mixerSettings] = await Promise.all([
-      loadMixerRatioPercent(tabId),
-      loadMasterSettings(),
-      loadMixerSettings(),
-    ]);
-    return { ratioPercent, master, mixerSettings };
-  } catch (err) {
-    console.warn('[tab-volume-balancer] stream init settings load failed', err);
-    return {
-      ratioPercent: DEFAULT_MIXER_RATIO_PERCENT,
-      master: DEFAULT_MASTER_SETTINGS,
-      mixerSettings: DEFAULT_MIXER_SETTINGS,
-    };
-  }
+  const [ratioPercent, master, mixerSettings] = await Promise.allSettled([
+    loadMixerRatioPercent(tabId),
+    loadMasterSettings(),
+    loadMixerSettings(),
+  ]);
+  return {
+    ratioPercent: valueOrDefault(ratioPercent, DEFAULT_MIXER_RATIO_PERCENT, 'mixer ratio'),
+    master: valueOrDefault(master, DEFAULT_MASTER_SETTINGS, 'master settings'),
+    mixerSettings: valueOrDefault(mixerSettings, DEFAULT_MIXER_SETTINGS, 'mixer settings'),
+  };
 };
 
 const recordTabTitle = async (tabId: number): Promise<void> => {

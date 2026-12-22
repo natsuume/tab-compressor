@@ -120,6 +120,24 @@ describe('TabChannelCore & MixerChannelGroup', () => {
     expect(outDb).toBeCloseTo(-39, 1);
   });
 
+  it('約 27 ms 鳴って約 13 ms 無音になる断続的な音でも、初期音量を確定して自動補正を掛ける', () => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ targetLevelDb: -24 }));
+    const loudAmp = dbToLinear(-14);
+    // 10 クォンタム (約 27 ms) 鳴らして 5 クォンタム (約 13 ms) 無音にするのを 2 秒分繰り返す。
+    // 鳴っている区間は窓 (40 ms = 15 クォンタム) より短い
+    const cycles = Math.round((2 * SAMPLE_RATE) / QUANTUM / 15);
+    let latest: TabChannelWorkletSnapshot | undefined;
+    for (let cycle = 0; cycle < cycles; cycle += 1) {
+      for (let q = 0; q < 15; q += 1) {
+        const amp = q < 10 ? loudAmp : 0;
+        const snap = core.processQuantum(makeConstantStereo(amp), makeOutputStereo());
+        if (snap !== null) latest = snap;
+      }
+    }
+    // 窓の平均は約 -15.8 dBFS で、目標 (-24 dBFS) より大きいので補正は下がる向きに掛かる
+    expect(latest?.mixerAutoDb).toBeLessThan(-4);
+  });
+
   it('1 秒の悲鳴 (+20 dB) の間はしっかり抑え、1.5 秒以内に元の目標の 1 dB 以内に滑らかに復帰する', () => {
     const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ targetLevelDb: -24 }));
     // -30 dBFS の静かなタブを安定させる (+6 dB の補正まで到達させる: 1 dB/秒なので 7 秒流す)

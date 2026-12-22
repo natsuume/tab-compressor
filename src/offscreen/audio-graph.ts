@@ -36,6 +36,10 @@ const dbToLinear = (db: number): number => Math.pow(10, db / 20);
 const computeMakeupLinear = (params: CompressorParams): number =>
   dbToLinear(estimateAutoMakeupCompensationDb(params) + params.manualMakeupGainDb);
 
+// 出力メーターのアナライザーが保持するサンプル数。メーターを読む間隔 (30Hz、約 33 ms) より長くし
+// (48 kHz で約 42.7 ms)、読み取りの間に鳴った短い音を取りこぼさない。
+export const OUTPUT_ANALYSER_FFT_SIZE = 2048;
+
 const workletReadyByContext = new WeakMap<AudioContext, Promise<void>>();
 
 export const ensureAudioWorkletLoaded = (ctx: AudioContext): Promise<void> => {
@@ -98,7 +102,7 @@ export const createMasterAudioBus = (
   const limiterCompensationGain = ctx.createGain();
   const outputAnalyser = ctx.createAnalyser();
 
-  outputAnalyser.fftSize = 1024;
+  outputAnalyser.fftSize = OUTPUT_ANALYSER_FFT_SIZE;
 
   compressor.threshold.value = params.threshold;
   compressor.knee.value = params.knee;
