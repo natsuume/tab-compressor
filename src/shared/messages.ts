@@ -1,5 +1,6 @@
-import type { MasterSettings } from './master-settings';
+import type { CommonCompressorSettings } from './common-compressor-settings';
 import type { MixerSettings } from './mixer-settings';
+import type { TabCompressorOverride } from './tab-compressor-override';
 
 export type Msg =
   | { type: 'ENABLE_TAB'; tabId: number }
@@ -7,17 +8,24 @@ export type Msg =
   | { type: 'MONITOR_TAB'; tabId: number }
   // 自動有効化設定を ON にした直後に popup から送る。未操作のタブなら設定に従って ON にする
   | { type: 'APPLY_AUTO_ENABLE'; tabId: number }
-  // popup → SW: マスター設定 (プリセット・コンプレッサー設定、保存時刻付き) を storage に保存した後に送る
-  | { type: 'UPDATE_MASTER_SETTINGS'; settings: MasterSettings }
-  // SW → Offscreen: マスター設定をマスターバスに反映させる。Offscreen は保存時刻の新しい方だけを採る
-  | { type: 'SET_MASTER_SETTINGS'; settings: MasterSettings }
-  // SW → Offscreen: ON のタブのストリームをマスターバスに接続する
+  // SW → Offscreen: 共通設定を、上書きが無いタブのコンプレッサーに反映させる。Offscreen は版数の新しい方だけを採る。
+  // SW は storage に保存された共通設定の変化を見て送る
+  | { type: 'SET_COMMON_COMPRESSOR_SETTINGS'; settings: CommonCompressorSettings }
+  // SW → Offscreen: タブごとの設定の上書きを、そのタブのコンプレッサーに反映させる。
+  // SW は storage に保存された上書きの変化を見て送る
+  | {
+    type: 'SET_TAB_COMPRESSOR_OVERRIDE';
+    tabId: number;
+    compressorOverride: TabCompressorOverride | null;
+  }
+  // SW → Offscreen: ON のタブのストリームを、タブごとのコンプレッサーを通して出力に接続する
   | {
     type: 'SET_STREAM';
     tabId: number;
     streamId: string;
     ratioPercent: number;
-    master: MasterSettings;
+    commonSettings: CommonCompressorSettings;
+    compressorOverride: TabCompressorOverride | null;
     mixerSettings: MixerSettings;
   }
   // SW → Offscreen: 指定 tabId のグラフが生きているかを確かめる

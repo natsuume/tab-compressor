@@ -37,13 +37,39 @@ export const INITIAL_AUTO_MAKEUP_STATE: AutoMakeupState = {
   gainDb: 0,
 };
 
+// 音量の平均から、自動ゲインが収束する値を直接求めた状態を返す。
+// residualDb は「圧縮前の音量 - 圧縮後の音量」。範囲を超える分は config の下限・上限で切る。
+export const settledAutoMakeupState = (
+  residualDb: number,
+  config: AutoMakeupConfig = AUTO_MAKEUP_CONFIG,
+): AutoMakeupState => ({ gainDb: clampDb(residualDb, config.minGainDb, config.maxGainDb) });
+
+// 再生中にコンプレッサーのカーブを変えて、圧縮後の音量が levelShiftDb だけ変わるときの状態を返す。
+// 自動ゲインは「圧縮前の音量 - 圧縮後の音量」に収束するので、同じ大きさだけ反対向きに動かす。
+// residualDb は、変わる前の「圧縮前の音量 - 圧縮後の音量」。
+// ただし、動かす向きに、新しいカーブで収束する値 (settledAutoMakeupState) を通り過ぎない。収束する途中の値や
+// 下限・上限で切られた値を全量動かすと、新しいカーブに合わない値になり、圧縮を弱めたときに小さく鳴るため。
+export const shiftAutoMakeupForCurveChange = (
+  state: AutoMakeupState,
+  levelShiftDb: number,
+  residualDb: number,
+  config: AutoMakeupConfig = AUTO_MAKEUP_CONFIG,
+): AutoMakeupState => {
+  const settledGainDb = settledAutoMakeupState(residualDb - levelShiftDb, config).gainDb;
+  const shiftedGainDb = clampDb(state.gainDb - levelShiftDb, config.minGainDb, config.maxGainDb);
+  return {
+    gainDb:
+      levelShiftDb > 0
+        ? Math.max(shiftedGainDb, Math.min(state.gainDb, settledGainDb))
+        : Math.min(shiftedGainDb, Math.max(state.gainDb, settledGainDb)),
+  };
+};
+
 export type AutoMakeupMeasurement = {
   // 今回のブロックの入力の平均二乗
   inputMeanSquare: number;
-  // 今回のブロックの compressor 出力の平均二乗
+  // 今回のブロックの compressor 出力 (静的補正を掛けた後) の平均二乗
   compressedMeanSquare: number;
-  // makeupGain に既に掛かっている静的補正 (estimateAutoMakeupCompensationDb の値。通常は負)
-  staticCompensationDb: number;
   // 前回の計測からの経過秒
   dtSec: number;
 };
@@ -68,8 +94,7 @@ export const updateExponentialAverage = (
 // 1. 入力の RMS (meanSquareToDb(inputMeanSquare)) が config.gateDb 未満なら、state をそのまま返す
 // 2. compressedMeanSquare が 0 以下なら、state をそのまま返す
 // 3. residualDb = meanSquareToDb(inputMeanSquare) - meanSquareToDb(compressedMeanSquare)
-//                 - staticCompensationDb
-//    (静的補正は makeupGain で既に掛かっているため、その分を差し引いた残りが自動ゲインの目標)
+//    (compressor 出力には静的補正が既に掛かっているため、残りの差がそのまま自動ゲインの目標になる)
 // 4. gainDb = clamp(
 //      updateExponentialAverage(state.gainDb, residualDb, dtSec, config.timeConstantSec),
 //      config.minGainDb, config.maxGainDb,
@@ -85,10 +110,7 @@ export const stepAutoMakeup = (
   if (inputDb < config.gateDb) return state;
   if (measurement.compressedMeanSquare <= 0) return state;
 
-  const residualDb =
-    inputDb
-    - meanSquareToDb(measurement.compressedMeanSquare)
-    - measurement.staticCompensationDb;
+  const residualDb = inputDb - meanSquareToDb(measurement.compressedMeanSquare);
   const averagedDb = updateExponentialAverage(
     state.gainDb,
     residualDb,

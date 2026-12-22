@@ -26,18 +26,20 @@ describe('normalizeMixerSettings', () => {
     expect(DEFAULT_MIXER_SETTINGS.targetLevelDb).toBe(-24);
   });
 
-  it('autoBalance が true ならそのまま保持する', () => {
-    expect(normalizeMixerSettings({ autoBalance: true })).toEqual({
-      ...DEFAULT_MIXER_SETTINGS,
-      autoBalance: true,
-    });
+  it('自動追従は既定で ON', () => {
+    expect(DEFAULT_MIXER_SETTINGS.autoBalance).toBe(true);
   });
 
-  it('autoBalance が boolean 以外なら false (既定値) にする', () => {
+  it('保存済みの autoBalance は、既定値と違う false でもそのまま保持する', () => {
+    expect(normalizeMixerSettings({ autoBalance: true }).autoBalance).toBe(true);
+    expect(normalizeMixerSettings({ autoBalance: false }).autoBalance).toBe(false);
+  });
+
+  it('autoBalance が boolean 以外なら既定値にする', () => {
     expect(normalizeMixerSettings({ autoBalance: 'yes' })).toEqual(DEFAULT_MIXER_SETTINGS);
   });
 
-  it('autoBalance が欠けていれば false (既定値) にする', () => {
+  it('autoBalance が欠けていれば既定値にする', () => {
     expect(normalizeMixerSettings({})).toEqual(DEFAULT_MIXER_SETTINGS);
   });
 

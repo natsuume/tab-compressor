@@ -12,9 +12,18 @@ import {
 } from '@/shared/auto-enable-settings';
 import { decideTabBadge } from '@/shared/tab-badge';
 import { decideToggleAction, resolveTurnOnState } from '@/shared/tab-toggle';
-import { DEFAULT_MASTER_SETTINGS, loadMasterSettings } from '@/shared/master-settings';
+import {
+  COMMON_COMPRESSOR_SETTINGS_STORAGE_KEY,
+  DEFAULT_COMMON_COMPRESSOR_SETTINGS,
+  loadCommonCompressorSettings,
+} from '@/shared/common-compressor-settings';
 import { DEFAULT_MIXER_SETTINGS, loadMixerSettings } from '@/shared/mixer-settings';
 import { isPageChange } from '@/shared/page-change';
+import {
+  loadTabCompressorOverride,
+  parseTabCompressorOverrideStorageKey,
+  tabCompressorOverrideStorageKey,
+} from '@/shared/tab-compressor-override';
 import {
   DEFAULT_MIXER_RATIO_PERCENT,
   loadMixerRatioPercent,
@@ -180,14 +189,20 @@ const valueOrDefault = <T>(result: PromiseSettledResult<T>, fallback: T, label: 
 // 設定ごとに読み込みの失敗を既定値に置き換える。1 つの読み込みの失敗で、読めたほかの設定
 // (保存した比率 0% など) まで既定値に戻さないため。
 const loadStreamInitSettings = async (tabId: number) => {
-  const [ratioPercent, master, mixerSettings] = await Promise.allSettled([
+  const [ratioPercent, commonSettings, compressorOverride, mixerSettings] = await Promise.allSettled([
     loadMixerRatioPercent(tabId),
-    loadMasterSettings(),
+    loadCommonCompressorSettings(),
+    loadTabCompressorOverride(tabId),
     loadMixerSettings(),
   ]);
   return {
     ratioPercent: valueOrDefault(ratioPercent, DEFAULT_MIXER_RATIO_PERCENT, 'mixer ratio'),
-    master: valueOrDefault(master, DEFAULT_MASTER_SETTINGS, 'master settings'),
+    commonSettings: valueOrDefault(
+      commonSettings,
+      DEFAULT_COMMON_COMPRESSOR_SETTINGS,
+      'common compressor settings',
+    ),
+    compressorOverride: valueOrDefault(compressorOverride, null, 'tab compressor override'),
     mixerSettings: valueOrDefault(mixerSettings, DEFAULT_MIXER_SETTINGS, 'mixer settings'),
   };
 };
@@ -226,7 +241,7 @@ const recordTabPageUrl = async (tabId: number, url: string | null): Promise<void
   }
 };
 
-// 既存グラフが生きているか確かめ、無ければタブキャプチャからマスターバスへ接続する。
+// 既存グラフが生きているか確かめ、無ければタブキャプチャから音声グラフを作る。
 const attachTabGraph = async (tabId: number): Promise<void> => {
   if (await isMonitoredTab(tabId)) {
     try {
@@ -239,14 +254,12 @@ const attachTabGraph = async (tabId: number): Promise<void> => {
   }
   const streamId = await getTabMediaStreamId(tabId);
   await ensureOffscreenAndSync();
-  const { ratioPercent, master, mixerSettings } = await loadStreamInitSettings(tabId);
+  const initSettings = await loadStreamInitSettings(tabId);
   await sendToOffscreen({
     type: 'SET_STREAM',
     tabId,
     streamId,
-    ratioPercent,
-    master,
-    mixerSettings,
+    ...initSettings,
   });
   await addMonitoredTab(tabId);
 };
@@ -417,12 +430,6 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
 
   const handle = async (): Promise<{ ok: boolean; error?: string }> => {
     try {
-      if (raw.type === 'UPDATE_MASTER_SETTINGS') {
-        if (await chrome.offscreen.hasDocument()) {
-          await sendToOffscreen({ type: 'SET_MASTER_SETTINGS', settings: raw.settings });
-        }
-        return { ok: true };
-      }
       if (raw.type === 'UPDATE_MIXER_SETTINGS') {
         if (await chrome.offscreen.hasDocument()) {
           await sendToOffscreen({ type: 'SET_MIXER_SETTINGS', settings: raw.settings });
@@ -560,6 +567,46 @@ chrome.storage.onChanged.addListener((changes, area) => {
   void refreshAudibleTabBadges();
 });
 
+// 保存されたタブごとの設定の上書きを、そのタブのコンプレッサーに反映する。storage の最新値を読んで送るので、
+// 変化の通知が続けて届いても、最後に保存した値が残る。
+const applyTabCompressorOverride = async (tabId: number): Promise<void> => {
+  await syncMonitoredTabsIfStale();
+  if (!(await isMonitoredTab(tabId))) return;
+  await sendOrCleanupOnMissingGraph(tabId, {
+    type: 'SET_TAB_COMPRESSOR_OVERRIDE',
+    tabId,
+    compressorOverride: await loadTabCompressorOverride(tabId),
+  });
+};
+
+// 保存された全タブ共通の設定を、上書きが無いタブのコンプレッサーに反映する。
+const applyCommonCompressorSettings = async (): Promise<void> => {
+  if (!(await chrome.offscreen.hasDocument())) return;
+  await sendToOffscreen({
+    type: 'SET_COMMON_COMPRESSOR_SETTINGS',
+    settings: await loadCommonCompressorSettings(),
+  });
+};
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !(COMMON_COMPRESSOR_SETTINGS_STORAGE_KEY in changes)) return;
+  void applyCommonCompressorSettings().catch((err: unknown) => {
+    console.warn('[tab-volume-balancer] apply common compressor settings failed', err);
+  });
+});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'session') return;
+  for (const [key, change] of Object.entries(changes)) {
+    const tabId = parseTabCompressorOverrideStorageKey(key);
+    // タブを閉じて上書きを削除したときは、グラフも破棄されるので何もしない
+    if (tabId === null || change.newValue === undefined) continue;
+    void withTabLock(tabId, () => applyTabCompressorOverride(tabId)).catch((err: unknown) => {
+      console.warn('[tab-volume-balancer] apply tab compressor override failed', err);
+    });
+  }
+});
+
 const releaseCaptureAfterFailedTurnOn = async (tabId: number): Promise<void> => {
   try {
     const latest = await loadTabState(tabId);
@@ -634,6 +681,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
       mixerRatioStorageKey(tabId),
       mixerTitleStorageKey(tabId),
       mixerPageUrlStorageKey(tabId),
+      tabCompressorOverrideStorageKey(tabId),
     ]);
     await clearTabAutoOff(tabId);
   });

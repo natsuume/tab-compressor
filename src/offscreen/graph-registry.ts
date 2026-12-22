@@ -1,72 +1,86 @@
+import type { CompressorParams } from '@/shared/compressor-params';
 import { DB_FLOOR } from '@/shared/constants';
 import {
-  DEFAULT_MASTER_SETTINGS,
-  pickNewerMasterSettings,
-  type MasterSettings,
-} from '@/shared/master-settings';
+  DEFAULT_COMMON_COMPRESSOR_SETTINGS,
+  pickNewerCommonCompressorSettings,
+  type CommonCompressorSettings,
+} from '@/shared/common-compressor-settings';
 import {
   DEFAULT_MIXER_SETTINGS,
   pickNewerMixerSettings,
   type MixerSettings,
 } from '@/shared/mixer-settings';
 import { DEFAULT_MIXER_RATIO_PERCENT } from '@/shared/tab-mixer';
-import type {
-  MasterLevelWorkletSnapshot,
-  TabChannelWorkletSnapshot,
-} from '@/shared/tab-level-processor-core';
 import {
-  applyMasterParams,
+  resolveCompressorSettings,
+  type TabCompressorOverride,
+} from '@/shared/tab-compressor-override';
+import type { TabChannelWorkletSnapshot } from '@/shared/tab-level-processor-core';
+import {
+  applyCompressorParams,
   buildConstraintsForTabStream,
-  createMasterAudioBus,
+  createOutputBus,
   createTabAudioGraph,
   disposeGraph,
   ensureAudioWorkletLoaded,
-  postMasterWorkletCommand,
   postTabChannelCommand,
   type AudioGraph,
-  type MasterAudioBus,
+  type OutputBus,
 } from './audio-graph';
 
 export type RegistryEntry = {
   tabId: number;
   graph: AudioGraph;
   ratioPercent: number;
+  // このタブだけの設定の上書き。無ければ null (共通設定を使う)
+  compressorOverride: TabCompressorOverride | null;
   latestSnapshot: TabChannelWorkletSnapshot;
 };
 
 let audioContext: AudioContext | null = null;
-let masterBus: MasterAudioBus | null = null;
-let latestMasterSnapshot: MasterLevelWorkletSnapshot | null = null;
+let outputBus: OutputBus | null = null;
 
 const entries = new Map<number, RegistryEntry>();
 
-let masterSettings: MasterSettings = DEFAULT_MASTER_SETTINGS;
+let commonSettings: CommonCompressorSettings = DEFAULT_COMMON_COMPRESSOR_SETTINGS;
 let mixerSettings: MixerSettings = DEFAULT_MIXER_SETTINGS;
 
 const createInitialTabSnapshot = (ratioPercent: number): TabChannelWorkletSnapshot => ({
+  inRmsDb: DB_FLOOR,
+  inPeakDb: DB_FLOOR,
   outRmsDb: DB_FLOOR,
+  outPeakDb: DB_FLOOR,
+  autoMakeupDb: null,
   mixerAutoDb: mixerSettings.autoBalance && ratioPercent > 0 ? 0 : null,
   fullSilenceSec: 0,
 });
 
-const createIdleMasterSnapshot = (): MasterLevelWorkletSnapshot => ({
-  inRmsDb: DB_FLOOR,
-  inPeakDb: DB_FLOOR,
-  autoMakeupDb: masterSettings.params.autoMakeup && entries.size > 0 ? 0 : null,
-});
+const resolveParams = (compressorOverride: TabCompressorOverride | null): CompressorParams =>
+  resolveCompressorSettings(commonSettings, compressorOverride).params;
 
-export const applyMasterSettings = (incoming: MasterSettings): void => {
-  const prevAutoMakeup = masterSettings.params.autoMakeup;
-  masterSettings = pickNewerMasterSettings(masterSettings, incoming);
-  if (masterBus !== null && audioContext !== null) {
-    applyMasterParams(masterBus, masterSettings.params, audioContext.currentTime);
-    if (latestMasterSnapshot !== null && prevAutoMakeup !== masterSettings.params.autoMakeup) {
-      latestMasterSnapshot = {
-        ...latestMasterSnapshot,
-        autoMakeupDb: masterSettings.params.autoMakeup && entries.size > 0 ? 0 : null,
-      };
-    }
+const applyEntryCompressorParams = (entry: RegistryEntry): void => {
+  const params = resolveParams(entry.compressorOverride);
+  applyCompressorParams(entry.graph, params, entry.graph.compressor.context.currentTime);
+};
+
+// 共通設定を更新し、上書きが有効でない全タブのコンプレッサーに反映する。
+export const applyCommonCompressorSettings = (incoming: CommonCompressorSettings): void => {
+  commonSettings = pickNewerCommonCompressorSettings(commonSettings, incoming);
+  for (const entry of entries.values()) {
+    if (entry.compressorOverride?.enabled === true) continue;
+    applyEntryCompressorParams(entry);
   }
+};
+
+export const setTabCompressorOverride = (
+  tabId: number,
+  compressorOverride: TabCompressorOverride | null,
+): boolean => {
+  const entry = entries.get(tabId);
+  if (entry === undefined) return false;
+  entry.compressorOverride = compressorOverride;
+  applyEntryCompressorParams(entry);
+  return true;
 };
 
 export const applyMixerSettings = (incoming: MixerSettings): void => {
@@ -108,18 +122,9 @@ const getAudioContext = (): AudioContext => {
   return audioContext;
 };
 
-const ensureMasterBus = (ctx: AudioContext): MasterAudioBus => {
-  if (masterBus !== null) return masterBus;
-  const bus = createMasterAudioBus(ctx, masterSettings.params);
-  bus.masterWorkletNode.port.onmessage = (
-    event: MessageEvent<MasterLevelWorkletSnapshot>,
-  ): void => {
-    if (entries.size === 0) return;
-    latestMasterSnapshot = event.data;
-  };
-  masterBus = bus;
-  latestMasterSnapshot = createIdleMasterSnapshot();
-  return bus;
+const ensureOutputBus = (ctx: AudioContext): OutputBus => {
+  outputBus ??= createOutputBus(ctx);
+  return outputBus;
 };
 
 // キャプチャしたストリームの track を止め、タブのキャプチャを解放する。
@@ -150,6 +155,7 @@ export const setStreamForTab = async (
   tabId: number,
   streamId: string,
   ratioPercent: number,
+  compressorOverride: TabCompressorOverride | null,
 ): Promise<void> => {
   if (entries.has(tabId)) {
     removeTab(tabId);
@@ -176,9 +182,10 @@ export const setStreamForTab = async (
     if (stream.getAudioTracks().some((track) => track.readyState === 'ended')) {
       throw new Error('tab capture ended before the graph was created');
     }
-    const bus = ensureMasterBus(ctx);
+    const bus = ensureOutputBus(ctx);
     graph = createTabAudioGraph(ctx, bus, stream, {
       tabId,
+      params: resolveParams(compressorOverride),
       ratioPercent,
       autoBalance: mixerSettings.autoBalance,
       targetLevelDb: mixerSettings.targetLevelDb,
@@ -191,6 +198,7 @@ export const setStreamForTab = async (
     tabId,
     graph,
     ratioPercent,
+    compressorOverride,
     latestSnapshot: createInitialTabSnapshot(ratioPercent),
   };
   graph.channelNode.port.onmessage = (event: MessageEvent<TabChannelWorkletSnapshot>): void => {
@@ -232,10 +240,6 @@ export const removeTab = (tabId: number): void => {
   if (entry === undefined) return;
   disposeGraph(entry.graph);
   entries.delete(tabId);
-  if (entries.size === 0 && masterBus !== null) {
-    postMasterWorkletCommand(masterBus, { type: 'reset-master' });
-    latestMasterSnapshot = createIdleMasterSnapshot();
-  }
 };
 
 export const clearAll = (): void => {
@@ -247,8 +251,3 @@ export const clearAll = (): void => {
 export const listEntries = (): ReadonlyArray<RegistryEntry> => Array.from(entries.values());
 
 export const hasTab = (tabId: number): boolean => entries.has(tabId);
-
-export const getMasterBus = (): MasterAudioBus | null => masterBus;
-
-export const getLatestMasterSnapshot = (): MasterLevelWorkletSnapshot | null =>
-  latestMasterSnapshot;

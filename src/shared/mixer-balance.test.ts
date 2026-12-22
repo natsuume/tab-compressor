@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  compensateLevelShift,
   computeChannelLinearGain,
   computeMultiTabAllocationTargetDb,
-  estimateBalanceLevelDb,
   INITIAL_TAB_LOUDNESS_STATE,
   isTabSounding,
+  measureBalanceLevelDb,
   MIXER_CONFIG,
+  compensateSettingChange,
+  shiftLoudnessForCurveChange,
   stepAutoBalanceGain,
   stepEffectiveOtherWeightSquare,
   stepTabLoudness,
@@ -1108,37 +1111,97 @@ describe('自動補正の追従 (音量の計測と組み合わせた試算)', (
   });
 });
 
-describe('estimateBalanceLevelDb', () => {
-  it('compressor 出力の音量に、静的補正と自動 Makeup を足す (手動 Makeup は含めない)', () => {
-    // -20 + (-3) + 2 = -21
-    expect(
-      estimateBalanceLevelDb({
-        compressedMeanSquare: 0.01,
-        staticCompensationDb: -3,
-        autoMakeupDb: 2,
-      }),
-    ).toBeCloseTo(-21);
-  });
-
-  it('自動 Makeup が動作していない (null) なら 0 dB として扱う', () => {
-    // -20 + (-3) = -23
-    expect(
-      estimateBalanceLevelDb({
-        compressedMeanSquare: 0.01,
-        staticCompensationDb: -3,
-        autoMakeupDb: null,
-      }),
-    ).toBeCloseTo(-23);
+describe('measureBalanceLevelDb', () => {
+  it('静的補正後の compressor 出力の平均二乗を dBFS に変える', () => {
+    expect(measureBalanceLevelDb(0.01)).toBeCloseTo(-20);
   });
 
   it('compressor 出力の平均二乗が 0 なら、計測できないものとして null を返す', () => {
-    expect(
-      estimateBalanceLevelDb({
-        compressedMeanSquare: 0,
-        staticCompensationDb: -3,
-        autoMakeupDb: null,
-      }),
-    ).toBeNull();
+    expect(measureBalanceLevelDb(0)).toBeNull();
+  });
+});
+
+describe('compensateLevelShift', () => {
+  it('揃える音量が変わる分だけ、自動補正を反対向きに動かす', () => {
+    expect(compensateLevelShift(-4, 3, -4)).toBe(-7);
+    expect(compensateLevelShift(-4, -3, -4)).toBe(-1);
+  });
+
+  it('自動補正の範囲を超えない', () => {
+    expect(compensateLevelShift(4, -10, 4)).toBe(MIXER_CONFIG.maxAutoGainDb);
+    expect(compensateLevelShift(-20, 10, -20)).toBe(MIXER_CONFIG.minAutoGainDb);
+  });
+
+  it('補正が上限で切られているときは、切られる前の必要な補正から動かす', () => {
+    // 必要な補正 +10 dB に対して、上限の +6 dB で止まっている
+    expect(compensateLevelShift(6, 8, 10)).toBe(2);
+    expect(compensateLevelShift(6, 3, 10)).toBe(6);
+    // 必要な補正 +4 dB に対して、音が出ていないタブの上限の 0 dB で止まっている
+    expect(compensateLevelShift(0, 8, 4, 0)).toBe(-4);
+    expect(compensateLevelShift(-4, -8, -4, 0)).toBe(0);
+  });
+
+  it('上げている途中の補正は、揃える音量が揺れて元に戻れば、元の値に戻る', () => {
+    expect(compensateLevelShift(compensateLevelShift(1, 3, 10), -3, 7)).toBe(1);
+  });
+});
+
+describe('compensateSettingChange', () => {
+  it('補正が必要な値と同じなら、変化の分だけ反対向きに動かす', () => {
+    expect(compensateSettingChange(-4, 5, -4)).toBe(-9);
+    expect(compensateSettingChange(-4, -5, -4)).toBe(1);
+  });
+
+  it('必要な補正へ上がる途中なら、変えた後に必要な補正より下げず、今の補正より上げもしない', () => {
+    expect(compensateSettingChange(1, 10, 6)).toBe(-4);
+    expect(compensateSettingChange(1, 3, 6)).toBe(1);
+  });
+
+  it('下限と上限を超えない', () => {
+    expect(compensateSettingChange(0, -5, 5, 0)).toBe(0);
+    expect(compensateSettingChange(-20, 10, -20)).toBe(MIXER_CONFIG.minAutoGainDb);
+  });
+});
+
+describe('shiftLoudnessForCurveChange', () => {
+  // 入力の音量が大きいほど大きく下がるカーブの変更 (0 dB で -10 dB、-20 dB で 0 dB)
+  const levelShiftAt = (inputDb: number): number => Math.min(0, -(inputDb + 20) / 2);
+
+  it('それぞれの平均を、対応する入力の音量での変化の分だけずらし、保留の状態は変えない', () => {
+    const state = settledState(-20, {
+      inputLoudnessDb: -10,
+      fastInputLoudnessDb: -20,
+      recentInputLoudnessDb: 0,
+      dropPendingSec: 2,
+    });
+    const shifted = shiftLoudnessForCurveChange(state, levelShiftAt, -24);
+    expect(shifted).toEqual({ ...state, loudnessDb: -25, recentLoudnessDb: -30 });
+  });
+
+  it('未計測なら何も変えない', () => {
+    expect(shiftLoudnessForCurveChange(WARMED_UP_INITIAL_STATE, levelShiftAt, -24)).toEqual(
+      WARMED_UP_INITIAL_STATE,
+    );
+  });
+
+  it('覚えた自動補正では、カーブによる変化のうち自動 Makeup が補わなかった分だけを打ち消す', () => {
+    const levelsBeforeRise: LevelsBeforeRise = {
+      loudnessDb: -20,
+      inputLoudnessDb: -10,
+      autoBalanceGainDb: -4,
+      elapsedSec: 1,
+      raisedSec: 1,
+      returnHoldSec: 0,
+      sinceRevertSec: 0,
+      awaitingRevert: true,
+    };
+    const state = settledState(-20, { levelsBeforeRise });
+    const shifted = shiftLoudnessForCurveChange(state, levelShiftAt, -24, 3);
+    expect(shifted.levelsBeforeRise).toEqual({
+      ...levelsBeforeRise,
+      loudnessDb: -25,
+      autoBalanceGainDb: -2,
+    });
   });
 });
 
@@ -1371,7 +1434,7 @@ describe('音源が静かになった後の大きな音と自動補正 (stepTabL
 });
 
 describe('computeMultiTabAllocationTargetDb / stepEffectiveOtherWeightSquare / computeChannelLinearGain', () => {
-  it('単一タブ再生では既定の中央 (50%) でマスター天井 (1.0) になり、25% に下げれば 0.5 に減衰し、100% に上げてもマスター天井 (1.0) を超えない', () => {
+  it('単一タブ再生では既定の中央 (50%) で上限 (1.0) になり、25% に下げれば 0.5 に減衰し、100% に上げても上限 (1.0) を超えない', () => {
     expect(computeMultiTabAllocationTargetDb(1, 0)).toBe(0);
     expect(computeMultiTabAllocationTargetDb(0.5, 0)).toBe(0);
     expect(computeMultiTabAllocationTargetDb(2, 0)).toBe(0);
@@ -1382,6 +1445,7 @@ describe('computeMultiTabAllocationTargetDb / stepEffectiveOtherWeightSquare / c
         autoBalance: true,
         autoBalanceGainDb: 0,
         allocationGainDb: 0,
+        makeupGainDb: 0,
       }),
     ).toBeCloseTo(1, 6);
     expect(
@@ -1390,6 +1454,7 @@ describe('computeMultiTabAllocationTargetDb / stepEffectiveOtherWeightSquare / c
         autoBalance: true,
         autoBalanceGainDb: 0,
         allocationGainDb: 0,
+        makeupGainDb: 0,
       }),
     ).toBeCloseTo(0.5, 6);
     expect(
@@ -1398,11 +1463,12 @@ describe('computeMultiTabAllocationTargetDb / stepEffectiveOtherWeightSquare / c
         autoBalance: true,
         autoBalanceGainDb: 0,
         allocationGainDb: 0,
+        makeupGainDb: 0,
       }),
     ).toBeCloseTo(1, 6);
   });
 
-  it('2 タブが既定の中央 (50% 同士) で同時再生するときは各タブに -3.01 dB を配分し、合計パワーを 1.0 (マスター天井) に収める', () => {
+  it('2 タブが既定の中央 (50% 同士) で同時再生するときは各タブに -3.01 dB を配分し、合計パワーを 1.0 (上限) に収める', () => {
     const allocDb = computeMultiTabAllocationTargetDb(1, 1);
     expect(allocDb).toBeCloseTo(-10 * Math.log10(2), 6);
     const gain = computeChannelLinearGain({
@@ -1410,6 +1476,7 @@ describe('computeMultiTabAllocationTargetDb / stepEffectiveOtherWeightSquare / c
       autoBalance: true,
       autoBalanceGainDb: 0,
       allocationGainDb: allocDb,
+      makeupGainDb: 0,
     });
     expect(gain * gain + gain * gain).toBeCloseTo(1, 6);
   });
@@ -1424,12 +1491,14 @@ describe('computeMultiTabAllocationTargetDb / stepEffectiveOtherWeightSquare / c
       autoBalance: true,
       autoBalanceGainDb: 0,
       allocationGainDb: allocRaised,
+      makeupGainDb: 0,
     });
     const gDefault = computeChannelLinearGain({
       ratioPercent: 50,
       autoBalance: true,
       autoBalanceGainDb: 0,
       allocationGainDb: allocDefault,
+      makeupGainDb: 0,
     });
 
     // 50% 同士のとき (1/sqrt(2) ≈ 0.707) より gRaised (2/sqrt(5) ≈ 0.894) が大きくなり、他タブを下げる操作が不要
@@ -1446,6 +1515,7 @@ describe('computeMultiTabAllocationTargetDb / stepEffectiveOtherWeightSquare / c
         autoBalance: true,
         autoBalanceGainDb: 6,
         allocationGainDb: 0,
+        makeupGainDb: 0,
       }),
     ).toBe(0);
     expect(
@@ -1454,6 +1524,7 @@ describe('computeMultiTabAllocationTargetDb / stepEffectiveOtherWeightSquare / c
         autoBalance: false,
         autoBalanceGainDb: 6,
         allocationGainDb: 0,
+        makeupGainDb: 0,
       }),
     ).toBe(0);
   });
@@ -1466,12 +1537,14 @@ describe('computeMultiTabAllocationTargetDb / stepEffectiveOtherWeightSquare / c
       autoBalance: false,
       autoBalanceGainDb: -8,
       allocationGainDb: allocRaised,
+      makeupGainDb: 0,
     });
     const g2 = computeChannelLinearGain({
       ratioPercent: 50,
       autoBalance: false,
       autoBalanceGainDb: 5,
       allocationGainDb: allocDefault,
+      makeupGainDb: 0,
     });
     expect(g1 / g2).toBeCloseTo(2, 6);
     expect(g1 * g1 + g2 * g2).toBeCloseTo(1, 6);

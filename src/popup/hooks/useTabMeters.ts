@@ -1,8 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
-import { BROADCAST_CHANNEL_METERS } from '@/shared/constants';
+import { BROADCAST_CHANNEL_METERS, DB_FLOOR } from '@/shared/constants';
 import type { MeterBatch, TabMeterSample } from '@/shared/meter-sample';
 
 export type TabMeterValues = Omit<TabMeterSample, 'tabId'>;
+
+// メーター値が届いていないタブ (OFF のタブなど) の表示に使う値。
+export const IDLE_TAB_METER: TabMeterValues = {
+  inRmsDb: DB_FLOOR,
+  inPeakDb: DB_FLOOR,
+  outRmsDb: DB_FLOOR,
+  outPeakDb: DB_FLOOR,
+  reductionDb: 0,
+  autoMakeupDb: null,
+  mixerAutoDb: null,
+  fullSilenceSec: 0,
+};
 
 const EMPTY_TAB_METERS: ReadonlyMap<number, TabMeterValues> = new Map();
 

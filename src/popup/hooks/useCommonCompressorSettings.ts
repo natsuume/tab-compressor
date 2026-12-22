@@ -1,32 +1,31 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Msg } from '@/shared/messages';
 import {
-  DEFAULT_MASTER_SETTINGS,
-  loadMasterSettings,
-  MASTER_SETTINGS_STORAGE_KEY,
-  nextMasterSettingsUpdatedAt,
-  normalizeMasterSettings,
-  saveMasterSettings,
-  type MasterSettings,
-  type MasterSettingsInput,
-} from '@/shared/master-settings';
+  DEFAULT_COMMON_COMPRESSOR_SETTINGS,
+  loadCommonCompressorSettings,
+  COMMON_COMPRESSOR_SETTINGS_STORAGE_KEY,
+  nextCommonCompressorSettingsUpdatedAt,
+  normalizeCommonCompressorSettings,
+  saveCommonCompressorSettings,
+  type CommonCompressorSettings,
+  type CompressorSettings,
+} from '@/shared/common-compressor-settings';
 
-export type UseMasterSettingsResult = {
-  settings: MasterSettings;
+export type UseCommonCompressorSettingsResult = {
+  settings: CommonCompressorSettings;
   isReady: boolean;
-  update: (patch: Partial<MasterSettingsInput>) => Promise<void>;
+  update: (patch: Partial<CompressorSettings>) => Promise<void>;
 };
 
-// chrome.storage.local の全タブ共通マスター設定を読み込み、変更を購読・保存する。
-export const useMasterSettings = (): UseMasterSettingsResult => {
-  const [settings, setSettings] = useState<MasterSettings>(DEFAULT_MASTER_SETTINGS);
+// chrome.storage.local の全タブ共通のコンプレッサー設定を読み込み、変更を購読・保存する。
+export const useCommonCompressorSettings = (): UseCommonCompressorSettingsResult => {
+  const [settings, setSettings] = useState<CommonCompressorSettings>(DEFAULT_COMMON_COMPRESSOR_SETTINGS);
   const [isReady, setIsReady] = useState(false);
   const pendingSaveCountRef = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
 
-    loadMasterSettings().then((loaded) => {
+    loadCommonCompressorSettings().then((loaded) => {
       if (cancelled) return;
       setSettings(loaded);
       setIsReady(true);
@@ -39,10 +38,10 @@ export const useMasterSettings = (): UseMasterSettingsResult => {
       area: string,
     ): void => {
       if (area !== 'local') return;
-      const change = changes[MASTER_SETTINGS_STORAGE_KEY];
+      const change = changes[COMMON_COMPRESSOR_SETTINGS_STORAGE_KEY];
       if (change === undefined) return;
       if (pendingSaveCountRef.current > 0) return;
-      setSettings(normalizeMasterSettings(change.newValue));
+      setSettings(normalizeCommonCompressorSettings(change.newValue));
     };
     chrome.storage.onChanged.addListener(onChanged);
 
@@ -53,11 +52,11 @@ export const useMasterSettings = (): UseMasterSettingsResult => {
   }, []);
 
   const updateQueueRef = useRef<Promise<unknown>>(Promise.resolve());
-  const waitingSaveRef = useRef<{ patch: Partial<MasterSettingsInput>; done: Promise<void> } | null>(
+  const waitingSaveRef = useRef<{ patch: Partial<CompressorSettings>; done: Promise<void> } | null>(
     null,
   );
 
-  const update = useCallback((patch: Partial<MasterSettingsInput>): Promise<void> => {
+  const update = useCallback((patch: Partial<CompressorSettings>): Promise<void> => {
     setSettings((current) => ({ ...current, ...patch }));
 
     const waiting = waitingSaveRef.current;
@@ -70,30 +69,28 @@ export const useMasterSettings = (): UseMasterSettingsResult => {
     const saved = updateQueueRef.current.then(async () => {
       const patchToSave = waitingSaveRef.current?.patch ?? patch;
       waitingSaveRef.current = null;
-      const stored = await loadMasterSettings();
-      const settingsToSave: MasterSettings = {
+      const stored = await loadCommonCompressorSettings();
+      const settingsToSave: CommonCompressorSettings = {
         ...stored,
         ...patchToSave,
-        updatedAt: nextMasterSettingsUpdatedAt(stored.updatedAt, Date.now()),
+        updatedAt: nextCommonCompressorSettingsUpdatedAt(stored.updatedAt, Date.now()),
       };
-      await saveMasterSettings(settingsToSave);
+      await saveCommonCompressorSettings(settingsToSave);
       return settingsToSave;
     });
     updateQueueRef.current = saved.catch(() => undefined);
     void saved.catch(() => undefined).finally(() => {
       pendingSaveCountRef.current -= 1;
       if (pendingSaveCountRef.current === 0) {
-        void loadMasterSettings().then((latest) => {
+        void loadCommonCompressorSettings().then((latest) => {
           if (pendingSaveCountRef.current === 0) {
             setSettings(latest);
           }
         }).catch(() => undefined);
       }
     });
-    const done = saved.then(async (settingsToSave) => {
-      const message: Msg = { type: 'UPDATE_MASTER_SETTINGS', settings: settingsToSave };
-      await chrome.runtime.sendMessage(message);
-    });
+    // 鳴っている音への反映は、SW が storage の変化を見て行う (useTabCompressorOverride と同じ)
+    const done = saved.then(() => undefined);
     waitingSaveRef.current = { patch, done };
     return done;
   }, []);

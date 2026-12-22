@@ -1,27 +1,14 @@
-// Offscreen から popup へ BroadcastChannel で配信する、マスターバスと各タブのメーター値。
+import type { TabChannelWorkletSnapshot } from './tab-level-processor-core';
 
-export type MasterMeterSample = {
-  inRmsDb: number;
-  inPeakDb: number;
-  outRmsDb: number;
-  outPeakDb: number;
-  reductionDb: number;
-  // マスターの自動 Makeup ゲイン (dB)。autoMakeup OFF または ON のタブが無いときは null
-  autoMakeupDb: number | null;
-};
-
-export type TabMeterSample = {
+// Offscreen から popup へ BroadcastChannel で配信する、ON のタブ 1 つ分のメーター値。
+// AudioWorklet の計測値に、メインスレッドで読むコンプレッサーのゲインリダクションを加えたもの。
+export type TabMeterSample = TabChannelWorkletSnapshot & {
   tabId: number;
-  // ミキサーのゲイン・比率を掛けた後 (マスターバスへ入る時点) の RMS レベル (dBFS)
-  outRmsDb: number;
-  // ミキサーの自動追従による補正 (単体の音量補正 + 複数タブ配分、dB)。自動追従 OFF または比率 0% のときは null
-  mixerAutoDb: number | null;
-  // ミキサーが数えている完全な無音 (入力の RMS が -80 dBFS 未満) の秒数。一覧の表示有無と並び順に使う
-  fullSilenceSec: number;
+  // コンプレッサーのゲインリダクション (dB、0 以下)
+  reductionDb: number;
 };
 
 export type MeterBatch = {
   timestamp: number;
-  master: MasterMeterSample;
   samples: TabMeterSample[];
 };

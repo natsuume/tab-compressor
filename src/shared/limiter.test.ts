@@ -16,8 +16,8 @@ describe('computeLimiterCompensationDb', () => {
 describe('LIMITER_SETTINGS', () => {
   it('リミッターより前のゲインがすべて上限のときでも、出力は 0 dBFS 未満に収まる', () => {
     // 内部メイクアップは後段の補正ゲインで打ち消すので、最終出力はリミッターの静的カーブの値になる。
-    // マスターコンプレッサー手前の自動補正上限 (比率上限 100% = 0 dB) と、マスターの手動・自動 Makeup の
-    // 上限がすべて重なった過渡入力でも、リミッター後の出力は 0 dBFS 未満に収まる。
+    // タブの手動・自動 Makeup とミキサーの自動補正の上限がすべて重なった過渡入力でも、
+    // リミッター後の出力は 0 dBFS 未満に収まる。
     const maxLimiterInputDb =
       PARAM_RANGES.manualMakeupGainDb.max +
       AUTO_MAKEUP_CONFIG.maxGainDb +

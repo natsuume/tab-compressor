@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   AUTO_MAKEUP_CONFIG,
   INITIAL_AUTO_MAKEUP_STATE,
+  settledAutoMakeupState,
+  shiftAutoMakeupForCurveChange,
   stepAutoMakeup,
   updateExponentialAverage,
   type AutoMakeupMeasurement,
@@ -26,13 +28,12 @@ describe('updateExponentialAverage', () => {
 
 describe('stepAutoMakeup', () => {
   // 入力 0.01 (-20 dB)、compressor 出力 0.0025 (約 -26.02 dB) を 0.1 秒間隔で計測した 1 ブロック。
-  // 静的補正 0 なら残差は約 +6.02 dB になる。
+  // 残差は約 +6.02 dB になる。
   const createMeasurement = (
     overrides: Partial<AutoMakeupMeasurement> = {},
   ): AutoMakeupMeasurement => ({
     inputMeanSquare: 0.01,
     compressedMeanSquare: 0.0025,
-    staticCompensationDb: 0,
     dtSec: 0.1,
     ...overrides,
   });
@@ -53,15 +54,6 @@ describe('stepAutoMakeup', () => {
   it('同じ計測値が続くと、compressor で下がった分 (約 6.02 dB) に収束する', () => {
     const next = runSteps(INITIAL_AUTO_MAKEUP_STATE, createMeasurement(), 1000);
     expect(next.gainDb).toBeCloseTo(6.02, 1);
-  });
-
-  it('makeupGain に掛かっている静的補正 (-2 dB) の分も補った値 (約 8.02 dB) に収束する', () => {
-    const next = runSteps(
-      INITIAL_AUTO_MAKEUP_STATE,
-      createMeasurement({ staticCompensationDb: -2 }),
-      1000,
-    );
-    expect(next.gainDb).toBeCloseTo(8.02, 1);
   });
 
   it('時定数と同じ経過秒の 1 ブロックでは、残差 (約 6.02 dB) の約 63.2% だけ進む', () => {
@@ -105,7 +97,7 @@ describe('stepAutoMakeup', () => {
     );
     expect(saturated.gainDb).toBe(AUTO_MAKEUP_CONFIG.maxGainDb);
 
-    // 入力と compressor 出力が等しく静的補正 0 なので、残差は 0 dB
+    // 入力と compressor 出力が等しいので、残差は 0 dB
     const next = stepAutoMakeup(saturated, createMeasurement({ compressedMeanSquare: 0.01 }));
     expect(next.gainDb).toBeLessThan(AUTO_MAKEUP_CONFIG.maxGainDb);
   });
@@ -127,5 +119,41 @@ describe('stepAutoMakeup', () => {
     expect(state).toEqual(stateBefore);
     expect(measurement).toEqual(measurementBefore);
     expect(next).not.toBe(state);
+  });
+});
+
+describe('settledAutoMakeupState', () => {
+  it('圧縮前と圧縮後の音量の差を、下限と上限の範囲でゲインにする', () => {
+    expect(settledAutoMakeupState(5)).toEqual({ gainDb: 5 });
+    expect(settledAutoMakeupState(20).gainDb).toBe(AUTO_MAKEUP_CONFIG.maxGainDb);
+    expect(settledAutoMakeupState(-20).gainDb).toBe(AUTO_MAKEUP_CONFIG.minGainDb);
+  });
+});
+
+describe('shiftAutoMakeupForCurveChange', () => {
+  it('圧縮後の音量が下がる分だけゲインを上げ、上がる分だけ下げる', () => {
+    expect(shiftAutoMakeupForCurveChange({ gainDb: 2 }, -5, 2)).toEqual({ gainDb: 7 });
+    expect(shiftAutoMakeupForCurveChange({ gainDb: 7 }, 5, 7)).toEqual({ gainDb: 2 });
+  });
+
+  it('下限と上限を超えない', () => {
+    const { minGainDb, maxGainDb } = AUTO_MAKEUP_CONFIG;
+    expect(shiftAutoMakeupForCurveChange({ gainDb: 8 }, -20, 8).gainDb).toBe(maxGainDb);
+    expect(shiftAutoMakeupForCurveChange({ gainDb: 0 }, 20, 0).gainDb).toBe(minGainDb);
+  });
+
+  it('収束する途中の値からは、新しいカーブで収束する値を通り過ぎない', () => {
+    // 10 dB に収束する途中の 3 dB から、圧縮をやめる (収束する値は 0 dB)
+    expect(shiftAutoMakeupForCurveChange({ gainDb: 3 }, 10, 10)).toEqual({ gainDb: 0 });
+    // 圧縮を半分にする (収束する値は 5 dB)。今の値の方が小さいので動かさない
+    expect(shiftAutoMakeupForCurveChange({ gainDb: 3 }, 5, 10)).toEqual({ gainDb: 3 });
+    // 0 dB に収束する途中の 6 dB から、圧縮を強める (収束する値は 4 dB)。今の値の方が大きいので動かさない
+    expect(shiftAutoMakeupForCurveChange({ gainDb: 6 }, -4, 0)).toEqual({ gainDb: 6 });
+  });
+
+  it('ゲインが上限か下限で切られているときも、新しいカーブで収束する値になる', () => {
+    const { minGainDb, maxGainDb } = AUTO_MAKEUP_CONFIG;
+    expect(shiftAutoMakeupForCurveChange({ gainDb: maxGainDb }, 15, 20)).toEqual({ gainDb: 5 });
+    expect(shiftAutoMakeupForCurveChange({ gainDb: minGainDb }, -15, -20)).toEqual({ gainDb: -5 });
   });
 });

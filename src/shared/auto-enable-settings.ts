@@ -2,7 +2,7 @@ import type { TabState } from './tab-state';
 
 // 全タブ共通の自動有効化設定。chrome.storage.local に保存し、ブラウザ再起動後も保持する。
 // enabled=true のとき、まだ一度も操作していないタブ (TabState が無いタブ) で popup を開くと、
-// そのタブを自動で ON (マスターバスへ接続) にする。
+// そのタブを自動で ON にする。
 export type AutoEnableSettings = {
   enabled: boolean;
 };

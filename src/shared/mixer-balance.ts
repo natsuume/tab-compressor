@@ -2,14 +2,14 @@ import { updateExponentialAverage } from './auto-makeup';
 import { clampDb, dbToLinear, meanSquareToDb } from './level-math';
 import { ratioPercentToWeight } from './tab-mixer';
 
-// ミキサー: コンプレッサー ON の各タブの音量を、全タブ共通の目標の音量 (ミキサー設定の targetLevelDb) に寄せる。
+// ミキサー: タブごとのコンプレッサーを通した後の音量を、全タブ共通の目標の音量 (ミキサー設定の targetLevelDb) に寄せる。
 // 自動補正はそのタブの音量と目標の音量だけで決め、他のタブの音量・一時停止・タブの増減には依らない。
 // 他のタブの音量から基準を決めると (以前の版は音が出ているタブの中央値)、1 つのタブが大きくなったり
 // 一時停止したりしただけで、音量が変わっていないタブの補正まで上がるため。
 // 自動補正は、下げる向きにはすぐに付いていき、上げる向きは 1 秒あたり autoGainRiseDbPerSec までに抑える
 // (stepAutoBalanceGain)。音が出ていないタブは正の補正だけを 0 dB に戻す。
-// 各タブのミキサーゲイン = 自動補正 (自動追従 ON のとき) + 手動オフセット。
-// 自動追従 OFF のときは手動オフセットだけが掛かる、単純なタブ別ボリュームになる。
+// 各タブのミキサーゲイン = 自動補正 (自動追従 ON のとき) + 比率による配分。
+// 自動追従 OFF のときは比率による配分だけが掛かる。
 // 揃える音量 (バランス基準の音量) には手動 Makeup を含めない。手動 Makeup は自動 Makeup と同じく
 // 基準に加算するオフセットなので、自動追従 ON でも「他のタブよりその dB だけ大きい・小さい」が残る。
 
@@ -90,7 +90,7 @@ export type MixerConfig = {
   maxAutoGainDb: number;
   // 自動補正を上げる向きの速さの上限 (dB/秒)。下げる向きには上限を設けない
   autoGainRiseDbPerSec: number;
-  // 状態を初期化してからこの秒数までのブロックは平均に使わない。コンプレッサーを ON にした直後は
+  // 状態を初期化してからこの秒数までのブロックは平均に使わない。タブを ON にした直後は
   // compressor の内部遅延とエネルギー計測窓がまだ新しい音で埋まっておらず、
   // 実際より低い値を平均の初期値にしてしまうため
   warmupSec: number;
@@ -141,7 +141,7 @@ export type LevelsBeforeRise = {
 
 // タブ 1 つ分の音量の計測状態。
 export type TabLoudnessState = {
-  // バランス基準の音量 (dB) の遅い平均。自動補正に使う。未計測なら null
+  // バランス基準の音量 (dB、自動 Makeup を足す前) の遅い平均。自動補正に使う。未計測なら null
   loudnessDb: number | null;
   // バランス基準の音量 (dB) の速い平均。未計測なら null
   fastLoudnessDb: number | null;
@@ -200,7 +200,7 @@ export const INITIAL_TAB_LOUDNESS_STATE: TabLoudnessState = {
 export type TabLoudnessMeasurement = {
   // 今回のブロックの入力 RMS (dBFS)。ゲート判定と追従モードの判定に使う
   inputDb: number;
-  // 今回のブロックのバランス基準の音量 (dBFS)。compressor 出力が 0 で計測できなければ null
+  // 今回のブロックのバランス基準の音量 (dBFS、自動 Makeup を足す前)。compressor 出力が 0 で計測できなければ null
   balanceLevelDb: number | null;
   // 前回の計測からの経過秒。平均の更新に使う (呼び出し側が上限を設けている)
   dtSec: number;
@@ -720,7 +720,7 @@ export const isTabSounding = (
 export type AutoBalanceGainInput = {
   // 前回の tick までの自動補正 (dB)
   gainDb: number;
-  // タブの音量 (stepTabLoudness の遅い平均)。未計測なら null
+  // タブの音量 (stepTabLoudness の遅い平均 + 自動 Makeup)。未計測なら null
   loudnessDb: number | null;
   // 音が出ているタブか (isTabSounding の結果)
   sounding: boolean;
@@ -780,27 +780,128 @@ export const stepAutoBalanceGain = (
   );
 };
 
-export type BalanceLevelInput = {
-  // compressor 出力 (makeupGain 手前) の平均二乗
-  compressedMeanSquare: number;
-  // makeupGain の静的補正
-  staticCompensationDb: number;
-  // 自動 Makeup のゲイン。動作していなければ null (0 dB として扱う)
-  autoMakeupDb: number | null;
+// 静的補正後の compressor 出力の平均二乗を、音量の平均に入れる値 (dBFS) に変える。
+// 0 以下なら計測できないものとして null を返す (DB_FLOOR に丸めた値を音量として平均に入れないため)。
+// 自動 Makeup と手動 Makeup は含めない。自動 Makeup は値がわかっているので、音源の音量の変化と区別できるよう
+// 平均には入れず、目標の補正を求めるときに足す。手動 Makeup は基準に加算するオフセットとして残す
+// (ファイル冒頭のコメントを参照)。
+export const measureBalanceLevelDb = (compressedMeanSquare: number): number | null =>
+  compressedMeanSquare <= 0 ? null : meanSquareToDb(compressedMeanSquare);
+
+// コンプレッサーの設定の変更や自動 Makeup で、揃える音量が levelShiftDb だけ変わるときの自動補正を返す。
+// 同じ大きさだけ反対向きに動かすので、変更の前後で出力の音量は変わらない。
+// 音源の音量の変化と違って変化の大きさがわかっているため、上げる向きの速さの上限は掛けない。
+// neededGainDb は、変わる前の音量を目標に揃えるのに必要な補正 (範囲を掛ける前の、目標の音量 - 揃える音量)。
+// upperLimitDb は今の補正に掛かっている上限で、普段は config.maxAutoGainDb、音が出ていないタブでは 0 dB。
+// 補正が上限で切られているときは、切られた値ではなく neededGainDb から動かす。切られた値から動かすと、
+// 圧縮を強めてから元に戻したときなどに補正が下がりすぎて、上げ直す間小さく鳴るため。
+// それ以外では、上がる向きと下がる向きで同じ大きさだけ動かす。自動 Makeup のように揺れ続ける値で片方だけを
+// 弱めると、揺れるたびに補正が上がり、上げる向きの速さの上限を超えるため。
+export const compensateLevelShift = (
+  autoBalanceGainDb: number,
+  levelShiftDb: number,
+  neededGainDb: number,
+  upperLimitDb = MIXER_CONFIG.maxAutoGainDb,
+  config: MixerConfig = MIXER_CONFIG,
+): number => {
+  const cutAtUpperLimit = autoBalanceGainDb >= upperLimitDb && neededGainDb > upperLimitDb;
+  const baseGainDb = cutAtUpperLimit ? neededGainDb : autoBalanceGainDb;
+  return clampDb(baseGainDb - levelShiftDb, config.minAutoGainDb, upperLimitDb);
 };
 
-// バランス基準の音量 (dBFS) を、compressor 出力の計測値に静的補正と自動 Makeup のゲインを足して求める。
-// 手動 Makeup は基準に加算するオフセットとして残すため含めない (ファイル冒頭のコメントを参照)。
-// meanSquareToDb(compressedMeanSquare) + staticCompensationDb + (autoMakeupDb ?? 0)
-// compressedMeanSquare が 0 以下なら計測できないものとして null を返す
-// (DB_FLOOR に丸めた値を音量として平均に入れないため)。
-export const estimateBalanceLevelDb = (input: BalanceLevelInput): number | null => {
-  if (input.compressedMeanSquare <= 0) return null;
-  return (
-    meanSquareToDb(input.compressedMeanSquare)
-    + input.staticCompensationDb
-    + (input.autoMakeupDb ?? 0)
+// 利用者がコンプレッサーの設定を変えて、揃える音量が levelShiftDb だけ変わるときの自動補正を返す。
+// 引数は compensateLevelShift と同じ。違いは、変えた後に必要な補正より下げないことだけで、今の補正より上げもしない。
+// 補正が必要な値へ上がる途中で圧縮を弱めると、同じ大きさだけ下げた値は必要な補正を下回り、上げ直す間小さく
+// 鳴るため。自動 Makeup の揺れに使うと揺れるたびに補正が上がるので、利用者の操作による変化にだけ使う。
+export const compensateSettingChange = (
+  autoBalanceGainDb: number,
+  levelShiftDb: number,
+  neededGainDb: number,
+  upperLimitDb = MIXER_CONFIG.maxAutoGainDb,
+  config: MixerConfig = MIXER_CONFIG,
+): number => {
+  const neededAfterChangeDb = clampDb(
+    neededGainDb - levelShiftDb,
+    config.minAutoGainDb,
+    upperLimitDb,
   );
+  return Math.max(
+    compensateLevelShift(autoBalanceGainDb, levelShiftDb, neededGainDb, upperLimitDb, config),
+    Math.min(autoBalanceGainDb, neededAfterChangeDb),
+  );
+};
+
+// 音が出ているかに応じた、自動補正の上限 (dB)。stepAutoBalanceGain は、音が出ていないタブの正の補正を 0 dB に戻す。
+export const autoGainUpperLimitDb = (
+  state: TabLoudnessState,
+  config: MixerConfig = MIXER_CONFIG,
+): number =>
+  isTabSounding(state, config) ? config.maxAutoGainDb : 0;
+
+// 覚えた自動補正 (levelsBeforeRise) に compensateLevelShift を適用した状態を返す。
+// targetBeforeMakeupDb は、平均した音量 (自動 Makeup を足す前) で表した目標の音量 (目標の音量 - 自動 Makeup)。
+export const compensateLevelsBeforeRise = (
+  state: TabLoudnessState,
+  levelShiftDb: number,
+  targetBeforeMakeupDb: number,
+  config: MixerConfig = MIXER_CONFIG,
+): TabLoudnessState => {
+  const { levelsBeforeRise } = state;
+  if (levelsBeforeRise === null || levelShiftDb === 0) return state;
+  return {
+    ...state,
+    levelsBeforeRise: {
+      ...levelsBeforeRise,
+      autoBalanceGainDb: compensateLevelShift(
+        levelsBeforeRise.autoBalanceGainDb,
+        levelShiftDb,
+        targetBeforeMakeupDb - levelsBeforeRise.loudnessDb,
+        config.maxAutoGainDb,
+        config,
+      ),
+    },
+  };
+};
+
+// コンプレッサーのカーブを変えたときに、計測済みの音量を新しいカーブを通した場合の値へずらした状態を返す。
+// levelShiftAt は、入力の音量 (dB) での圧縮後の音量の変化 (dB) を返す関数。
+// targetBeforeMakeupDb は compensateLevelsBeforeRise と同じで、自動 Makeup を動かす前の値を渡す。
+// autoMakeupShiftDb は、同時に動かした自動 Makeup の変化 (dB)。揃える音量は圧縮後の音量 + 自動 Makeup なので、
+// 覚えた自動補正 (levelsBeforeRise) では、カーブによる変化と合わせた分だけを打ち消す。
+// ずらさないと、圧縮を強めて下がった音量を「音源が静かになった」とみなし、小さくなる向きの保留
+// (catchUpDropHoldSec) の間、小さく鳴り続ける。未計測の値は null のままにする。
+export const shiftLoudnessForCurveChange = (
+  state: TabLoudnessState,
+  levelShiftAt: (inputDb: number) => number,
+  targetBeforeMakeupDb: number,
+  autoMakeupShiftDb = 0,
+  config: MixerConfig = MIXER_CONFIG,
+): TabLoudnessState => {
+  const shift = (loudnessDb: number | null, inputDb: number | null): number | null =>
+    loudnessDb === null || inputDb === null ? loudnessDb : loudnessDb + levelShiftAt(inputDb);
+  const shifted = {
+    ...state,
+    loudnessDb: shift(state.loudnessDb, state.inputLoudnessDb),
+    fastLoudnessDb: shift(state.fastLoudnessDb, state.fastInputLoudnessDb),
+    recentLoudnessDb: shift(state.recentLoudnessDb, state.recentInputLoudnessDb),
+  };
+  const { levelsBeforeRise } = state;
+  if (levelsBeforeRise === null) return shifted;
+  const shiftBeforeRiseDb = levelShiftAt(levelsBeforeRise.inputLoudnessDb);
+  return {
+    ...shifted,
+    levelsBeforeRise: {
+      ...levelsBeforeRise,
+      loudnessDb: levelsBeforeRise.loudnessDb + shiftBeforeRiseDb,
+      autoBalanceGainDb: compensateSettingChange(
+        levelsBeforeRise.autoBalanceGainDb,
+        shiftBeforeRiseDb + autoMakeupShiftDb,
+        targetBeforeMakeupDb - levelsBeforeRise.loudnessDb,
+        autoGainUpperLimitDb(state, config),
+        config,
+      ),
+    },
+  };
 };
 
 // 他タブの発音状態から求めた重み二乗和 (Σ_{j != self} w_j^2) を滑らかに追従する時定数 (秒)。
@@ -829,10 +930,10 @@ export const stepEffectiveOtherWeightSquare = (
 //   multiTabFactor = max(1, w_self) / sqrt(max(1, w_self^2 + S_other))
 // に分解したうちの multiTabFactor を dB で表す:
 // - 単独タブ (S_other = 0) では w_self の値に関わらず 0 dB になり、50% 以下では soloFader = w_self で減衰、
-//   50% 超ではマスター天井 (1.0) に収まる
+//   50% 超では上限 (1.0) に収まる
 // - 少なくとも 1 タブが既定の中央 (w >= 1) 以上で鳴っている複数タブ再生時は w_self^2 + S_other >= 1 となるため、
 //   g_i = w_i / sqrt(Σ w_k^2) となり、他タブを下げなくても特定のタブを 50% より上げれば相対的に大きくなり、
-//   かつ全タブの合計パワー Σ g_i^2 = 1.0 (マスターの目標音量) が保たれる
+//   かつ全タブの合計パワー Σ g_i^2 = 1.0 (目標の音量) が保たれる
 export const computeMultiTabAllocationTargetDb = (
   selfWeight: number,
   otherSoundingWeightSquareSum: number,
@@ -850,6 +951,8 @@ export type ChannelLinearGainInput = {
   autoBalance: boolean;
   autoBalanceGainDb: number;
   allocationGainDb: number;
+  // コンプレッサーの Makeup (手動 + 自動、dB)
+  makeupGainDb: number;
 };
 
 // タブのチャンネルストリップに掛ける最終リニア倍率を返す。
@@ -857,10 +960,11 @@ export type ChannelLinearGainInput = {
 // - soloFader (min(1, w)) × multiTabFactor (dbToLinear(allocationGainDb)) = w / sqrt(max(1, w^2 + S_other)) により、
 //   自動追従の ON / OFF に関わらず他タブとの比率配分が働く
 // - 自動追従 ON のときはさらに単体の自動音量揃え (autoBalanceGainDb) を掛ける
+// - コンプレッサーの Makeup (makeupGainDb) は、自動追従の ON / OFF に関わらず掛ける
 export const computeChannelLinearGain = (input: ChannelLinearGainInput): number => {
   const weight = ratioPercentToWeight(input.ratioPercent);
   if (weight <= 0) return 0;
   const soloFader = Math.min(1, weight);
   const autoDb = input.autoBalance ? input.autoBalanceGainDb : 0;
-  return soloFader * dbToLinear(autoDb + input.allocationGainDb);
+  return soloFader * dbToLinear(input.makeupGainDb + autoDb + input.allocationGainDb);
 };

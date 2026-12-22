@@ -8,7 +8,7 @@ type AutoEnableSettingsPanelProps = {
 };
 
 // 全タブ共通の自動有効化設定を 1 行で編集する。
-// マスターのプリセットとパラメーターは全タブ共通になったため、自動有効化は対象タブを ON にするかだけを扱う。
+// 自動で ON にしたタブには全タブ共通のコンプレッサー設定を使うため、対象のタブを ON にするかだけを扱う。
 export const AutoEnableSettingsPanel = ({
   settings,
   isReady,

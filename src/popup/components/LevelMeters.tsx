@@ -1,9 +1,9 @@
 import { DB_FLOOR } from '@/shared/constants';
-import type { MeterValues } from '../hooks/useMeterStream';
+import type { TabMeterValues } from '../hooks/useTabMeters';
 import { dbToMeterScale } from '../meter-scale';
 
 type LevelMetersProps = {
-  values: MeterValues;
+  values: Pick<TabMeterValues, 'inRmsDb' | 'outRmsDb' | 'reductionDb'>;
 };
 
 const METER_MIN_DB = -60;
