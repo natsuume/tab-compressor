@@ -700,6 +700,35 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
     expect(Math.abs(outputLevelDb(lastOutput) - TARGET_LEVEL_DB)).toBeLessThan(1);
   });
 
+  it('音が止まった直後に自動 Makeup を ON にしても、値を平均の音量から求める', () => {
+    const veryStrong: CurveShapeParams = { threshold: -45, knee: 0, ratio: 15 };
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ curveShape: veryStrong }));
+    feedCompressed(core, 14, -24, veryStrong);
+    feedChannelSeconds(core, 1, -100);
+    core.handleCommand({
+      type: 'set-compressor',
+      autoMakeup: true,
+      manualMakeupGainDb: 0,
+      curveShape: veryStrong,
+    });
+    const { lastOutput } = feedCompressed(core, 1, -24, veryStrong);
+    const reachableDb = computeOutputDb(-24, veryStrong) + 12 + 6;
+    expect(Math.abs(outputLevelDb(lastOutput) - Math.min(TARGET_LEVEL_DB, reachableDb))).toBeLessThan(1);
+  });
+
+  it('補正が上がる途中で短い大きな音が鳴り、その間に圧縮を弱めても、必要な補正より下げた値に戻さない', () => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions());
+    feedCompressed(core, 5, -24, NO_COMPRESSION);
+    feedChannelSeconds(core, 5, -100);
+    setCurve(core, MAKEUP_CURVE);
+    feedCompressed(core, 2, -24, MAKEUP_CURVE);
+    feedCompressed(core, 1, -2, MAKEUP_CURVE);
+    setCurve(core, NO_COMPRESSION);
+    feedCompressed(core, 0.5, -2, NO_COMPRESSION);
+    const { lastOutput } = feedCompressed(core, 1.5, -24, NO_COMPRESSION);
+    expect(Math.abs(outputLevelDb(lastOutput) - TARGET_LEVEL_DB)).toBeLessThan(1);
+  });
+
   it('再生中に自動 Makeup を ON にしたときは、0 dB から徐々に動かす', () => {
     const core = new TabChannelCore(
       SAMPLE_RATE,
@@ -716,13 +745,13 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
     expect(lastSnapshot?.autoMakeupDb).toBeLessThan(2);
   });
 
-  it('自動 Makeup が収束する前に止めて圧縮を弱めても、再開した 1 秒後には目標の 1 dB 以内で鳴る', () => {
+  it.each([1, 5])('自動 Makeup が収束する前に止め、%i 秒後に圧縮を弱めても、再開した 1 秒後には目標の 1 dB 以内で鳴る', (silentSec) => {
     const core = new TabChannelCore(
       SAMPLE_RATE,
       createChannelOptions({ autoMakeup: true, curveShape: MAKEUP_CURVE }),
     );
     feedCompressed(core, 0.3, -24, MAKEUP_CURVE);
-    feedChannelSeconds(core, 5, -100);
+    feedChannelSeconds(core, silentSec, -100);
     core.handleCommand({
       type: 'set-compressor',
       autoMakeup: true,

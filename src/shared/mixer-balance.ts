@@ -893,7 +893,7 @@ export const shiftLoudnessForCurveChange = (
     levelsBeforeRise: {
       ...levelsBeforeRise,
       loudnessDb: levelsBeforeRise.loudnessDb + shiftBeforeRiseDb,
-      autoBalanceGainDb: compensateLevelShift(
+      autoBalanceGainDb: compensateSettingChange(
         levelsBeforeRise.autoBalanceGainDb,
         shiftBeforeRiseDb + autoMakeupShiftDb,
         targetBeforeMakeupDb - levelsBeforeRise.loudnessDb,

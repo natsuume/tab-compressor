@@ -382,6 +382,12 @@ export class TabChannelCore {
     return loudnessDb === null ? this.autoBalanceGainDb : this.targetBeforeMakeupDb() - loudnessDb;
   }
 
+  // いま音が鳴っているか。isTabSounding は、音が止まってから 3 秒の間も true を返す (他タブへの配分が話し声の
+  // 合間で変わらないようにするため)。設定を変えたときに音量を徐々に変えるかの判定では、止まったらすぐ false にする
+  private isPlayingNow(): boolean {
+    return this.fullSilenceSec === 0 && isTabSounding(this.loudnessState);
+  }
+
   // 利用者の操作で自動 Makeup を ON / OFF にする。
   // - 再生中に ON にしたときは、初期値の 0 dB から動かし始める (auto-makeup.ts の INITIAL_AUTO_MAKEUP_STATE)
   // - 音が出ていない間に ON にしたときは、音量の平均から求めた値にする。0 dB から始めると、上限の 0 dB で
@@ -391,7 +397,7 @@ export class TabChannelCore {
     const { inputLoudnessDb, loudnessDb } = this.loudnessState;
     const measured = inputLoudnessDb !== null && loudnessDb !== null;
     this.autoMakeup = enabled;
-    if (!enabled || !measured || isTabSounding(this.loudnessState)) {
+    if (!enabled || !measured || this.isPlayingNow()) {
       this.setAutoMakeupState(INITIAL_AUTO_MAKEUP_STATE);
       this.autoMakeupMeasured = false;
       if (enabled && !measured) this.curveShapeBeforeMeasurement ??= this.curveShape;
@@ -437,7 +443,7 @@ export class TabChannelCore {
     residualDb: number,
   ): AutoMakeupState {
     if (!this.autoMakeup) return this.autoMakeupState;
-    return this.autoMakeupMeasured && isTabSounding(this.loudnessState)
+    return this.autoMakeupMeasured && this.isPlayingNow()
       ? shiftAutoMakeupForCurveChange(this.autoMakeupState, levelShiftDb, residualDb)
       : settledAutoMakeupState(residualDb - levelShiftDb);
   }
