@@ -21,6 +21,8 @@ const createChannelOptions = (
   ratioPercent: 50,
   autoBalance: true,
   targetLevelDb: -24,
+  autoMakeup: false,
+  manualMakeupGainDb: 0,
   ...overrides,
 });
 
@@ -44,24 +46,46 @@ const makeOutputStereo = (): Float32Array[] => [
   new Float32Array(QUANTUM),
 ];
 
-// seconds 秒分の一定レベル音声をチャンネルに流し込み、届いたスナップショット一覧と最後の出力ブロックを返す。
+const levelToAmp = (levelDb: number): number => (levelDb <= -100 ? 0 : dbToLinear(levelDb));
+
+const outputLevelDb = (channels: readonly Float32Array[]): number =>
+  meanSquareToDb(measureMultiChannelStats(channels).meanSquare);
+
+type ChannelFeedResult = {
+  snapshots: TabChannelWorkletSnapshot[];
+  lastSnapshot: TabChannelWorkletSnapshot | undefined;
+  lastOutput: Float32Array[];
+};
+
+// DynamicsCompressorNode の先読み遅延 (6 ms) をクォンタム単位に切り下げた数。
+const PRE_DELAY_QUANTA = Math.floor((0.006 * SAMPLE_RATE) / QUANTUM);
+
+// seconds 秒分の一定レベルの音をチャンネルに流し込み、届いたスナップショットと最後の出力ブロックを返す。
+// sourceDb は圧縮前の音量、compressedDb は圧縮後の音量 (省略時は圧縮が掛かっていないものとして sourceDb)。
+// startsFromSilence=true なら、圧縮後の音を実際のコンプレッサーと同じだけ遅らせ、その間は無音にする。
 const feedChannelSeconds = (
   core: TabChannelCore,
   seconds: number,
-  inputDb: number,
-): { snapshots: TabChannelWorkletSnapshot[]; lastOutput: Float32Array[] } => {
-  const inputAmp = inputDb <= -100 ? 0 : dbToLinear(inputDb);
+  sourceDb: number,
+  { compressedDb = sourceDb, startsFromSilence = false } = {},
+): ChannelFeedResult => {
   const quanta = Math.round((seconds * SAMPLE_RATE) / QUANTUM);
   const snapshots: TabChannelWorkletSnapshot[] = [];
   let lastOutput = makeOutputStereo();
 
   for (let q = 0; q < quanta; q += 1) {
     const out = makeOutputStereo();
-    const snap = core.processQuantum(makeConstantStereo(inputAmp), out);
+    const compressedAmp =
+      startsFromSilence && q < PRE_DELAY_QUANTA ? 0 : levelToAmp(compressedDb);
+    const snap = core.processQuantum(
+      makeConstantStereo(compressedAmp),
+      makeConstantStereo(levelToAmp(sourceDb)),
+      out,
+    );
     if (snap !== null) snapshots.push(snap);
     lastOutput = out;
   }
-  return { snapshots, lastOutput };
+  return { snapshots, lastSnapshot: snapshots[snapshots.length - 1], lastOutput };
 };
 
 describe('measureMultiChannelStats', () => {
@@ -130,7 +154,11 @@ describe('TabChannelCore & MixerChannelGroup', () => {
     for (let cycle = 0; cycle < cycles; cycle += 1) {
       for (let q = 0; q < 15; q += 1) {
         const amp = q < 10 ? loudAmp : 0;
-        const snap = core.processQuantum(makeConstantStereo(amp), makeOutputStereo());
+        const snap = core.processQuantum(
+          makeConstantStereo(amp),
+          makeConstantStereo(amp),
+          makeOutputStereo(),
+        );
         if (snap !== null) latest = snap;
       }
     }
@@ -161,7 +189,8 @@ describe('TabChannelCore & MixerChannelGroup', () => {
     for (let q = 0; q < totalQuanta; q += 1) {
       const sec = (q * QUANTUM) / SAMPLE_RATE;
       const inDb = sec % 0.55 < 0.35 ? -18 : -45;
-      const snap = core.processQuantum(makeConstantStereo(dbToLinear(inDb)), makeOutputStereo());
+      const input = makeConstantStereo(dbToLinear(inDb));
+      const snap = core.processQuantum(input, input, makeOutputStereo());
       if (snap !== null) snapshots.push(snap);
     }
 
@@ -199,8 +228,8 @@ describe('TabChannelCore & MixerChannelGroup', () => {
     for (let q = 0; q < quanta; q += 1) {
       const outA = makeOutputStereo();
       const outB = makeOutputStereo();
-      tabA.processQuantum(makeConstantStereo(ampA), outA);
-      tabB.processQuantum(makeConstantStereo(ampB), outB);
+      tabA.processQuantum(makeConstantStereo(ampA), makeConstantStereo(ampA), outA);
+      tabB.processQuantum(makeConstantStereo(ampB), makeConstantStereo(ampB), outB);
       lastOutA = outA;
       lastOutB = outB;
     }
@@ -243,8 +272,8 @@ describe('TabChannelCore & MixerChannelGroup', () => {
     for (let q = 0; q < Math.round((2 * SAMPLE_RATE) / QUANTUM); q += 1) {
       outA = makeOutputStereo();
       outB = makeOutputStereo();
-      tabA.processQuantum(makeConstantStereo(amp), outA);
-      tabB.processQuantum(makeConstantStereo(amp), outB);
+      tabA.processQuantum(makeConstantStereo(amp), makeConstantStereo(amp), outA);
+      tabB.processQuantum(makeConstantStereo(amp), makeConstantStereo(amp), outB);
     }
     const initialDbA = meanSquareToDb(measureMultiChannelStats(outA).meanSquare);
     const initialDbB = meanSquareToDb(measureMultiChannelStats(outB).meanSquare);
@@ -256,8 +285,8 @@ describe('TabChannelCore & MixerChannelGroup', () => {
     for (let q = 0; q < Math.round((2 * SAMPLE_RATE) / QUANTUM); q += 1) {
       outA = makeOutputStereo();
       outB = makeOutputStereo();
-      tabA.processQuantum(makeConstantStereo(amp), outA);
-      tabB.processQuantum(makeConstantStereo(amp), outB);
+      tabA.processQuantum(makeConstantStereo(amp), makeConstantStereo(amp), outA);
+      tabB.processQuantum(makeConstantStereo(amp), makeConstantStereo(amp), outB);
     }
     const msA = measureMultiChannelStats(outA).meanSquare;
     const msB = measureMultiChannelStats(outB).meanSquare;
@@ -287,7 +316,7 @@ describe('TabChannelCore & MixerChannelGroup', () => {
     let out = makeOutputStereo();
     for (let q = 0; q < 80; q += 1) {
       out = makeOutputStereo();
-      monoCore.processQuantum(monoIn, out);
+      monoCore.processQuantum(monoIn, monoIn, out);
     }
     expect(out[0]?.[QUANTUM - 1]).toBeCloseTo(0.2, 3);
     expect(out[1]?.[QUANTUM - 1]).toBeCloseTo(0.2, 3);
@@ -308,7 +337,134 @@ describe('TabChannelCore & MixerChannelGroup', () => {
     expect(core.isDisposed()).toBe(false);
     core.handleCommand({ type: 'dispose' });
     expect(core.isDisposed()).toBe(true);
-    expect(core.processQuantum(makeConstantStereo(0.1), makeOutputStereo())).toBeNull();
+    const input = makeConstantStereo(0.1);
+    expect(core.processQuantum(input, input, makeOutputStereo())).toBeNull();
+  });
+});
+
+describe('TabChannelCore: タブごとのコンプレッサーを通した後の音を揃える', () => {
+  it('自動補正は、圧縮前ではなく圧縮後の音量を目標の音量に揃える', () => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ targetLevelDb: -24 }));
+    const { lastSnapshot, lastOutput } = feedChannelSeconds(core, 2, -10, { compressedDb: -20 });
+
+    expect(lastSnapshot?.mixerAutoDb).toBeCloseTo(-4, 1);
+    expect(outputLevelDb(lastOutput)).toBeCloseTo(-24, 1);
+  });
+
+  it('圧縮の掛かり方が違うタブ同士でも、出力の音量が揃う', () => {
+    const loud = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ tabId: 1 }));
+    const quiet = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ tabId: 2 }));
+    const loudResult = feedChannelSeconds(loud, 8, -5, { compressedDb: -14 });
+    const quietResult = feedChannelSeconds(quiet, 8, -28, { compressedDb: -28 });
+
+    expect(outputLevelDb(loudResult.lastOutput)).toBeCloseTo(
+      outputLevelDb(quietResult.lastOutput),
+      1,
+    );
+  });
+
+  it('手動 Makeup は揃える音量に含めず、揃えた後の音量に加算する', () => {
+    const core = new TabChannelCore(
+      SAMPLE_RATE,
+      createChannelOptions({ targetLevelDb: -24, manualMakeupGainDb: -4 }),
+    );
+    const { lastSnapshot, lastOutput } = feedChannelSeconds(core, 2, -20);
+
+    expect(lastSnapshot?.mixerAutoDb).toBeCloseTo(-4, 1);
+    expect(outputLevelDb(lastOutput)).toBeCloseTo(-28, 1);
+  });
+
+  it('自動追従が OFF でも、手動 Makeup は圧縮後の音に掛かる', () => {
+    const core = new TabChannelCore(
+      SAMPLE_RATE,
+      createChannelOptions({ autoBalance: false, manualMakeupGainDb: 3 }),
+    );
+    const { lastSnapshot, lastOutput } = feedChannelSeconds(core, 2, -20, { compressedDb: -26 });
+
+    expect(lastSnapshot?.mixerAutoDb).toBeNull();
+    expect(outputLevelDb(lastOutput)).toBeCloseTo(-23, 1);
+  });
+
+  it('自動 Makeup は、先読み遅延があっても圧縮で下がった分を補い、ミキサーは補った後の音量を揃える', () => {
+    const makeupOnly = new TabChannelCore(
+      SAMPLE_RATE,
+      createChannelOptions({ autoBalance: false, autoMakeup: true }),
+    );
+    const makeupResult = feedChannelSeconds(makeupOnly, 14, -18, {
+      compressedDb: -24,
+      startsFromSilence: true,
+    });
+    expect(makeupResult.lastSnapshot?.autoMakeupDb).toBeCloseTo(6, 1);
+    expect(outputLevelDb(makeupResult.lastOutput)).toBeCloseTo(-18, 1);
+
+    const withMixer = new TabChannelCore(
+      SAMPLE_RATE,
+      createChannelOptions({ autoBalance: true, autoMakeup: true, targetLevelDb: -24 }),
+    );
+    const mixerResult = feedChannelSeconds(withMixer, 40, -18, {
+      compressedDb: -24,
+      startsFromSilence: true,
+    });
+    expect(mixerResult.lastSnapshot?.autoMakeupDb).toBeCloseTo(6, 1);
+    expect(mixerResult.lastSnapshot?.mixerAutoDb).toBeCloseTo(-6, 1);
+    expect(outputLevelDb(mixerResult.lastOutput)).toBeCloseTo(-24, 1);
+  });
+
+  it('音が出ているかの判定には圧縮前の音量を使い、圧縮後だけがゲートを超えても補正しない', () => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ targetLevelDb: -24 }));
+    const { lastSnapshot } = feedChannelSeconds(core, 3, -85, { compressedDb: -40 });
+
+    expect(lastSnapshot?.mixerAutoDb).toBe(0);
+    expect(lastSnapshot?.fullSilenceSec).toBeGreaterThan(2.9);
+  });
+
+  it('鳴り始めに圧縮後の音が 6 ms 遅れて届いても、初期音量を低く見積もらない', () => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ targetLevelDb: -24 }));
+    const { lastSnapshot } = feedChannelSeconds(core, 0.2, -14, { startsFromSilence: true });
+
+    expect(Math.abs((lastSnapshot?.mixerAutoDb ?? Number.NaN) - (-10))).toBeLessThan(0.1);
+  });
+
+  it('set-makeup コマンドで、手動 Makeup と自動 Makeup を切り替える', () => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ autoBalance: false }));
+    expect(feedChannelSeconds(core, 1, -20).lastSnapshot?.autoMakeupDb).toBeNull();
+
+    core.handleCommand({ type: 'set-makeup', autoMakeup: false, manualMakeupGainDb: 6 });
+    expect(outputLevelDb(feedChannelSeconds(core, 3, -20).lastOutput)).toBeCloseTo(-14, 1);
+
+    core.handleCommand({ type: 'set-makeup', autoMakeup: true, manualMakeupGainDb: 0 });
+    const { lastSnapshot, lastOutput } = feedChannelSeconds(core, 14, -20, { compressedDb: -25 });
+    expect(lastSnapshot?.autoMakeupDb).toBeCloseTo(5, 1);
+    expect(outputLevelDb(lastOutput)).toBeCloseTo(-20, 1);
+
+    core.handleCommand({ type: 'set-makeup', autoMakeup: false, manualMakeupGainDb: 0 });
+    expect(feedChannelSeconds(core, 1, -20).lastSnapshot?.autoMakeupDb).toBeNull();
+  });
+
+  it('スナップショットに圧縮前と出力の音量を入れ、1 サンプルだけのピークも取りこぼさない', () => {
+    const core = new TabChannelCore(
+      SAMPLE_RATE,
+      createChannelOptions({ autoBalance: false, manualMakeupGainDb: 0 }),
+    );
+    const snapshots: TabChannelWorkletSnapshot[] = [];
+    for (let q = 0; q < Math.round(SAMPLE_RATE / QUANTUM); q += 1) {
+      const source = makeConstantStereo(dbToLinear(-30));
+      const compressed = makeConstantStereo(dbToLinear(-36));
+      if (q === 2) {
+        source[0]?.fill(-dbToLinear(-6), 10, 11);
+        compressed[0]?.fill(-dbToLinear(-12), 10, 11);
+      }
+      const snap = core.processQuantum(compressed, source, makeOutputStereo());
+      if (snap !== null) snapshots.push(snap);
+    }
+
+    expect(snapshots[0]?.inPeakDb).toBeCloseTo(-6, 3);
+    expect(snapshots[0]?.outPeakDb).toBeCloseTo(-12, 1);
+    const latest = snapshots[snapshots.length - 1];
+    expect(latest?.inRmsDb).toBeCloseTo(-30, 1);
+    expect(latest?.inPeakDb).toBeCloseTo(-30, 1);
+    expect(latest?.outRmsDb).toBeCloseTo(-36, 1);
+    expect(latest?.outPeakDb).toBeCloseTo(-36, 1);
   });
 });
 

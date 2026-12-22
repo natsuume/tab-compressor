@@ -185,6 +185,8 @@ export const createTabAudioGraph = (
     ratioPercent: init.ratioPercent,
     autoBalance: init.autoBalance,
     targetLevelDb: init.targetLevelDb,
+    autoMakeup: false,
+    manualMakeupGainDb: 0,
   };
   const channelNode = new AudioWorkletNode(ctx, TAB_CHANNEL_PROCESSOR_NAME, {
     numberOfInputs: 1,

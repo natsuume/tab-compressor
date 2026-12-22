@@ -35,16 +35,29 @@ export type TabChannelProcessorOptions = {
   ratioPercent: number;
   autoBalance: boolean;
   targetLevelDb: number;
+  // 自動 Makeup (圧縮の前後で音量が一致するように補う) を使うか
+  autoMakeup: boolean;
+  // 手動 Makeup (dB)。ミキサーが揃える音量には含めず、揃えた後の音量に加算する
+  manualMakeupGainDb: number;
 };
 
 export type TabChannelWorkletCommand =
   | { type: 'set-ratio'; ratioPercent: number }
+  | { type: 'set-makeup'; autoMakeup: boolean; manualMakeupGainDb: number }
   | { type: 'set-mixer-settings'; autoBalance: boolean; targetLevelDb: number }
   | { type: 'reset-mixer' }
   | { type: 'dispose' };
 
 export type TabChannelWorkletSnapshot = {
+  // コンプレッサーを通る前の音量とピーク (dBFS)
+  inRmsDb: number;
+  inPeakDb: number;
+  // Makeup とミキサーのゲインを掛けた後 (合算の手前) の音量とピーク (dBFS)
   outRmsDb: number;
+  outPeakDb: number;
+  // 自動 Makeup のゲイン (dB)。自動 Makeup が OFF なら null
+  autoMakeupDb: number | null;
+  // ミキサーの自動補正と配分の合計 (dB)。自動追従が OFF か比率 0% なら null
   mixerAutoDb: number | null;
   fullSilenceSec: number;
 };
@@ -296,6 +309,8 @@ export class TabChannelCore {
         }
         break;
       }
+      case 'set-makeup':
+        break;
       case 'reset-mixer': {
         this.ratioPercent = DEFAULT_MIXER_RATIO_PERCENT;
         this.loudnessState = INITIAL_TAB_LOUDNESS_STATE;
@@ -315,10 +330,15 @@ export class TabChannelCore {
     }
   }
 
+  // compressedChannels は、このタブのコンプレッサーを通り、静的補正 (Chrome の内部メイクアップの打ち消し) を
+  // 掛けた音。sourceChannels はコンプレッサーを通る前の音。compressedChannels に Makeup とミキサーのゲインを
+  // 掛けて outputChannels に書く。
   processQuantum(
-    inputChannels: readonly Float32Array[],
+    _compressedChannels: readonly Float32Array[],
+    sourceChannels: readonly Float32Array[],
     outputChannels: readonly Float32Array[],
   ): TabChannelWorkletSnapshot | null {
+    const inputChannels = sourceChannels;
     if (this.disposed) return null;
 
     const frameCount = outputChannels[0]?.length ?? inputChannels[0]?.length ?? 0;
@@ -435,7 +455,11 @@ export class TabChannelCore {
     this.outputFramesAccum = 0;
 
     return {
+      inRmsDb: DB_FLOOR,
+      inPeakDb: DB_FLOOR,
       outRmsDb: meanSquareToDb(outMeanSquare),
+      outPeakDb: DB_FLOOR,
+      autoMakeupDb: null,
       mixerAutoDb:
         this.autoBalance && this.ratioPercent > 0
           ? this.autoBalanceGainDb + this.allocationGainDb

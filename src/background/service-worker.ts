@@ -12,7 +12,7 @@ import {
 } from '@/shared/auto-enable-settings';
 import { decideTabBadge } from '@/shared/tab-badge';
 import { decideToggleAction, resolveTurnOnState } from '@/shared/tab-toggle';
-import { DEFAULT_MASTER_SETTINGS, loadMasterSettings } from '@/shared/master-settings';
+import { DEFAULT_COMMON_COMPRESSOR_SETTINGS, loadCommonCompressorSettings } from '@/shared/common-compressor-settings';
 import { DEFAULT_MIXER_SETTINGS, loadMixerSettings } from '@/shared/mixer-settings';
 import { isPageChange } from '@/shared/page-change';
 import {
@@ -182,12 +182,12 @@ const valueOrDefault = <T>(result: PromiseSettledResult<T>, fallback: T, label: 
 const loadStreamInitSettings = async (tabId: number) => {
   const [ratioPercent, master, mixerSettings] = await Promise.allSettled([
     loadMixerRatioPercent(tabId),
-    loadMasterSettings(),
+    loadCommonCompressorSettings(),
     loadMixerSettings(),
   ]);
   return {
     ratioPercent: valueOrDefault(ratioPercent, DEFAULT_MIXER_RATIO_PERCENT, 'mixer ratio'),
-    master: valueOrDefault(master, DEFAULT_MASTER_SETTINGS, 'master settings'),
+    master: valueOrDefault(master, DEFAULT_COMMON_COMPRESSOR_SETTINGS, 'master settings'),
     mixerSettings: valueOrDefault(mixerSettings, DEFAULT_MIXER_SETTINGS, 'mixer settings'),
   };
 };
@@ -417,9 +417,9 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
 
   const handle = async (): Promise<{ ok: boolean; error?: string }> => {
     try {
-      if (raw.type === 'UPDATE_MASTER_SETTINGS') {
+      if (raw.type === 'UPDATE_COMMON_COMPRESSOR_SETTINGS') {
         if (await chrome.offscreen.hasDocument()) {
-          await sendToOffscreen({ type: 'SET_MASTER_SETTINGS', settings: raw.settings });
+          await sendToOffscreen({ type: 'SET_COMMON_COMPRESSOR_SETTINGS', settings: raw.settings });
         }
         return { ok: true };
       }

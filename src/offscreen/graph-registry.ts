@@ -1,9 +1,9 @@
 import { DB_FLOOR } from '@/shared/constants';
 import {
-  DEFAULT_MASTER_SETTINGS,
-  pickNewerMasterSettings,
-  type MasterSettings,
-} from '@/shared/master-settings';
+  DEFAULT_COMMON_COMPRESSOR_SETTINGS,
+  pickNewerCommonCompressorSettings,
+  type CommonCompressorSettings,
+} from '@/shared/common-compressor-settings';
 import {
   DEFAULT_MIXER_SETTINGS,
   pickNewerMixerSettings,
@@ -40,11 +40,15 @@ let latestMasterSnapshot: MasterLevelWorkletSnapshot | null = null;
 
 const entries = new Map<number, RegistryEntry>();
 
-let masterSettings: MasterSettings = DEFAULT_MASTER_SETTINGS;
+let commonSettings: CommonCompressorSettings = DEFAULT_COMMON_COMPRESSOR_SETTINGS;
 let mixerSettings: MixerSettings = DEFAULT_MIXER_SETTINGS;
 
 const createInitialTabSnapshot = (ratioPercent: number): TabChannelWorkletSnapshot => ({
+  inRmsDb: DB_FLOOR,
+  inPeakDb: DB_FLOOR,
   outRmsDb: DB_FLOOR,
+  outPeakDb: DB_FLOOR,
+  autoMakeupDb: null,
   mixerAutoDb: mixerSettings.autoBalance && ratioPercent > 0 ? 0 : null,
   fullSilenceSec: 0,
 });
@@ -52,18 +56,18 @@ const createInitialTabSnapshot = (ratioPercent: number): TabChannelWorkletSnapsh
 const createIdleMasterSnapshot = (): MasterLevelWorkletSnapshot => ({
   inRmsDb: DB_FLOOR,
   inPeakDb: DB_FLOOR,
-  autoMakeupDb: masterSettings.params.autoMakeup && entries.size > 0 ? 0 : null,
+  autoMakeupDb: commonSettings.params.autoMakeup && entries.size > 0 ? 0 : null,
 });
 
-export const applyMasterSettings = (incoming: MasterSettings): void => {
-  const prevAutoMakeup = masterSettings.params.autoMakeup;
-  masterSettings = pickNewerMasterSettings(masterSettings, incoming);
+export const applyCommonCompressorSettings = (incoming: CommonCompressorSettings): void => {
+  const prevAutoMakeup = commonSettings.params.autoMakeup;
+  commonSettings = pickNewerCommonCompressorSettings(commonSettings, incoming);
   if (masterBus !== null && audioContext !== null) {
-    applyMasterParams(masterBus, masterSettings.params, audioContext.currentTime);
-    if (latestMasterSnapshot !== null && prevAutoMakeup !== masterSettings.params.autoMakeup) {
+    applyMasterParams(masterBus, commonSettings.params, audioContext.currentTime);
+    if (latestMasterSnapshot !== null && prevAutoMakeup !== commonSettings.params.autoMakeup) {
       latestMasterSnapshot = {
         ...latestMasterSnapshot,
-        autoMakeupDb: masterSettings.params.autoMakeup && entries.size > 0 ? 0 : null,
+        autoMakeupDb: commonSettings.params.autoMakeup && entries.size > 0 ? 0 : null,
       };
     }
   }
@@ -110,7 +114,7 @@ const getAudioContext = (): AudioContext => {
 
 const ensureMasterBus = (ctx: AudioContext): MasterAudioBus => {
   if (masterBus !== null) return masterBus;
-  const bus = createMasterAudioBus(ctx, masterSettings.params);
+  const bus = createMasterAudioBus(ctx, commonSettings.params);
   bus.masterWorkletNode.port.onmessage = (
     event: MessageEvent<MasterLevelWorkletSnapshot>,
   ): void => {

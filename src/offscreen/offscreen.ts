@@ -1,9 +1,9 @@
 import { isMsg, OFFSCREEN_NO_GRAPH_ERROR, OFFSCREEN_TARGET } from '@/shared/messages';
-import { normalizeMasterSettings } from '@/shared/master-settings';
+import { normalizeCommonCompressorSettings } from '@/shared/common-compressor-settings';
 import { normalizeMixerSettings } from '@/shared/mixer-settings';
 import { normalizeMixerRatioPercent } from '@/shared/tab-mixer';
 import {
-  applyMasterSettings,
+  applyCommonCompressorSettings,
   applyMixerSettings,
   hasTab,
   removeTab,
@@ -30,7 +30,7 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
     try {
       switch (raw.type) {
         case 'SET_STREAM':
-          applyMasterSettings(normalizeMasterSettings(raw.master));
+          applyCommonCompressorSettings(normalizeCommonCompressorSettings(raw.master));
           applyMixerSettings(normalizeMixerSettings(raw.mixerSettings));
           await setStreamForTab(
             raw.tabId,
@@ -39,8 +39,8 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
           );
           startProcessingLoop();
           return { ok: true };
-        case 'SET_MASTER_SETTINGS':
-          applyMasterSettings(normalizeMasterSettings(raw.settings));
+        case 'SET_COMMON_COMPRESSOR_SETTINGS':
+          applyCommonCompressorSettings(normalizeCommonCompressorSettings(raw.settings));
           return { ok: true };
         case 'PROBE_TAB_GRAPH':
           if (!hasTab(raw.tabId)) {

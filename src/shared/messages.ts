@@ -1,4 +1,4 @@
-import type { MasterSettings } from './master-settings';
+import type { CommonCompressorSettings } from './common-compressor-settings';
 import type { MixerSettings } from './mixer-settings';
 
 export type Msg =
@@ -8,16 +8,16 @@ export type Msg =
   // 自動有効化設定を ON にした直後に popup から送る。未操作のタブなら設定に従って ON にする
   | { type: 'APPLY_AUTO_ENABLE'; tabId: number }
   // popup → SW: マスター設定 (プリセット・コンプレッサー設定、保存時刻付き) を storage に保存した後に送る
-  | { type: 'UPDATE_MASTER_SETTINGS'; settings: MasterSettings }
+  | { type: 'UPDATE_COMMON_COMPRESSOR_SETTINGS'; settings: CommonCompressorSettings }
   // SW → Offscreen: マスター設定をマスターバスに反映させる。Offscreen は保存時刻の新しい方だけを採る
-  | { type: 'SET_MASTER_SETTINGS'; settings: MasterSettings }
+  | { type: 'SET_COMMON_COMPRESSOR_SETTINGS'; settings: CommonCompressorSettings }
   // SW → Offscreen: ON のタブのストリームをマスターバスに接続する
   | {
     type: 'SET_STREAM';
     tabId: number;
     streamId: string;
     ratioPercent: number;
-    master: MasterSettings;
+    master: CommonCompressorSettings;
     mixerSettings: MixerSettings;
   }
   // SW → Offscreen: 指定 tabId のグラフが生きているかを確かめる

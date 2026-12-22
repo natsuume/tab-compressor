@@ -5,7 +5,7 @@ import type { MixerSettingsInput } from '@/shared/mixer-settings';
 import { findPreset, type PresetId } from '@/shared/presets';
 import type { UserPreset, UserPresetId } from '@/shared/user-presets';
 import { useCurrentTabId } from './hooks/useCurrentTabId';
-import { useMasterSettings } from './hooks/useMasterSettings';
+import { useCommonCompressorSettings } from './hooks/useCommonCompressorSettings';
 import { useTabState } from './hooks/useTabState';
 import { useMeterStream } from './hooks/useMeterStream';
 import { useMonitorTab } from './hooks/useMonitorTab';
@@ -26,10 +26,10 @@ export const App = () => {
   const { tabId, isResolved: isTabIdResolved } = useCurrentTabId();
   const { state, isReady, enable, disable, applyAutoEnable } = useTabState(tabId);
   const {
-    settings: masterSettings,
+    settings: commonSettings,
     isReady: isMasterReady,
-    update: updateMasterSettings,
-  } = useMasterSettings();
+    update: updateCommonCompressorSettings,
+  } = useCommonCompressorSettings();
   const meters = useMeterStream();
   const userPresets = useUserPresets();
   const {
@@ -57,25 +57,25 @@ export const App = () => {
 
   const handleParamsChange = useCallback(
     (params: CompressorParams) => {
-      void updateMasterSettings({ presetId: 'custom', params });
+      void updateCommonCompressorSettings({ presetId: 'custom', params });
     },
-    [updateMasterSettings],
+    [updateCommonCompressorSettings],
   );
 
   const handleBuiltinPresetSelect = useCallback(
     (id: PresetId) => {
       const preset = findPreset(id);
       if (preset === undefined) return;
-      void updateMasterSettings({ presetId: id, params: preset.params });
+      void updateCommonCompressorSettings({ presetId: id, params: preset.params });
     },
-    [updateMasterSettings],
+    [updateCommonCompressorSettings],
   );
 
   const handleUserPresetSelect = useCallback(
     (preset: UserPreset) => {
-      void updateMasterSettings({ presetId: preset.id, params: preset.params });
+      void updateCommonCompressorSettings({ presetId: preset.id, params: preset.params });
     },
-    [updateMasterSettings],
+    [updateCommonCompressorSettings],
   );
 
   const handleSaveCurrent = useCallback(() => {
@@ -84,21 +84,21 @@ export const App = () => {
     const name = input.trim();
     if (name.length === 0) return;
 
-    void userPresets.add(name, masterSettings.params).then((preset) => {
-      void updateMasterSettings({ presetId: preset.id, params: preset.params });
+    void userPresets.add(name, commonSettings.params).then((preset) => {
+      void updateCommonCompressorSettings({ presetId: preset.id, params: preset.params });
     });
-  }, [masterSettings.params, updateMasterSettings, userPresets]);
+  }, [commonSettings.params, updateCommonCompressorSettings, userPresets]);
 
   const handleUserPresetRemove = useCallback(
     (id: UserPresetId) => {
       if (!window.confirm('このプリセットを削除しますか？')) return;
       void userPresets.remove(id).then(() => {
-        if (masterSettings.presetId === id) {
-          void updateMasterSettings({ presetId: 'custom' });
+        if (commonSettings.presetId === id) {
+          void updateCommonCompressorSettings({ presetId: 'custom' });
         }
       });
     },
-    [masterSettings.presetId, updateMasterSettings, userPresets],
+    [commonSettings.presetId, updateCommonCompressorSettings, userPresets],
   );
 
   // 設定を ON にしたときは、いま popup を開いているタブにもその場で適用する
@@ -147,7 +147,7 @@ export const App = () => {
         <span className="section__heading">Presets</span>
         <PresetSelector
           userPresets={userPresets.presets}
-          activeId={masterSettings.presetId}
+          activeId={commonSettings.presetId}
           disabled={masterControlsDisabled}
           onSelectBuiltin={handleBuiltinPresetSelect}
           onSelectUser={handleUserPresetSelect}
@@ -165,14 +165,14 @@ export const App = () => {
       <div className="app__body">
         <section className="section">
           <span className="section__heading">Monitor</span>
-          <CompressorCurveChart params={masterSettings.params} inputDb={meters.inRmsDb} />
+          <CompressorCurveChart params={commonSettings.params} inputDb={meters.inRmsDb} />
           <LevelMeters values={meters} />
         </section>
 
         <section className="section">
           <span className="section__heading">Parameters</span>
           <ParameterPanel
-            params={masterSettings.params}
+            params={commonSettings.params}
             disabled={masterControlsDisabled}
             autoMakeupDb={meters.autoMakeupDb}
             onChange={handleParamsChange}

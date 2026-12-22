@@ -36,6 +36,8 @@ const DEFAULT_CHANNEL_OPTIONS: TabChannelProcessorOptions = {
   ratioPercent: 100,
   autoBalance: false,
   targetLevelDb: -24,
+  autoMakeup: false,
+  manualMakeupGainDb: 0,
 };
 
 class TabChannelWorkletProcessor extends AudioWorkletProcessor {
@@ -54,7 +56,11 @@ class TabChannelWorkletProcessor extends AudioWorkletProcessor {
     if (this.core.isDisposed()) {
       return false;
     }
-    const snapshot = this.core.processQuantum(inputs[0] ?? [], outputs[0] ?? []);
+    const snapshot = this.core.processQuantum(
+      inputs[0] ?? [],
+      inputs[0] ?? [],
+      outputs[0] ?? [],
+    );
     if (snapshot !== null) {
       this.port.postMessage(snapshot);
     }

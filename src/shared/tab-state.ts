@@ -1,6 +1,6 @@
 import { STORAGE_KEY_PREFIX } from './constants';
 
-// タブごとの有効状態。プリセットとコンプレッサーのパラメーターは全タブ共通の MasterSettings で管理する。
+// タブごとの有効状態。プリセットとコンプレッサーのパラメーターは全タブ共通の CommonCompressorSettings で管理する。
 export type TabState = {
   enabled: boolean;
 };
