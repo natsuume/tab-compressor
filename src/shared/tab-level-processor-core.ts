@@ -10,6 +10,7 @@ import {
   COMPRESSOR_RELEASED_SILENCE_SEC,
   computeCompressorSettlingSec,
   limitGainRaiseToCompression,
+  limitLevelAfterResume,
   type GainBeforeCurveChange,
 } from './compressor-settling';
 import {
@@ -275,8 +276,12 @@ export class TabChannelCore {
   private attackMs: number;
   // 圧縮が掛かりきるまでの残り時間 (秒)。鳴り始め・再開・カーブの変更で始まり、音が出ている間だけ減る
   private compressorSettlingSec: number;
+  // 計測したことのあるタブが、音が止まった後に再開したか。圧縮が掛かりきったら false に戻す
+  private resumedAfterSilence = false;
   // 再生中にカーブを変えたときの、変える直前の状態。圧縮が掛かりきったら null に戻す
   private gainBeforeCurveChange: GainBeforeCurveChange | null = null;
+  // 再生中にカーブを変えてから今までに、圧縮で下がった量の最大 (dB)
+  private maxGainReductionDb = 0;
   // 直前のブロックで音に掛けたゲイン (自動補正 + 自動 Makeup) と、圧縮で下がっていた量 (dB)
   private lastAppliedGain: GainBeforeCurveChange = { gainDb: 0, gainReductionDb: 0 };
 
@@ -482,7 +487,11 @@ export class TabChannelCore {
       return;
     }
     this.compressorSettlingSec = computeCompressorSettlingSec(this.attackMs);
-    if (this.isPlayingNow()) this.gainBeforeCurveChange = this.lastAppliedGain;
+    if (this.isPlayingNow()) {
+      this.gainBeforeCurveChange = this.lastAppliedGain;
+      this.maxGainReductionDb = this.lastAppliedGain.gainReductionDb;
+      this.resumedAfterSilence = false;
+    }
     const { inputLoudnessDb, loudnessDb } = this.loudnessState;
     if (inputLoudnessDb === null || loudnessDb === null) {
       this.curveShapeBeforeMeasurement ??= previous;
@@ -538,6 +547,21 @@ export class TabChannelCore {
     this.autoMakeupState = nextAutoMakeupState;
   }
 
+  // 圧縮が掛かりきる前に計測した音量を、掛かりきったときの音量までに抑える。
+  // - 初期音量は、静的カーブの出力までにする。Attack が遅いと、鳴り始めは圧縮が掛かりきっていない。その音量で
+  //   確定すると、圧縮で下がった分を「音源が静かになった」とみなし、10 秒の保留の間小さく鳴り続ける。
+  //   小さく見積もった分は、大きくなる向きの追従ですぐに直る
+  // - 再開した後は、止まる前と同じだけ圧縮されたときの音量までにする (limitLevelAfterResume)
+  private levelWithoutSettling(measuredLevelDb: number, sourceDb: number): number {
+    const { inputLoudnessDb, loudnessDb } = this.loudnessState;
+    if (inputLoudnessDb === null || loudnessDb === null) {
+      return Math.min(measuredLevelDb, computeOutputDb(sourceDb, this.curveShape));
+    }
+    return this.resumedAfterSilence
+      ? limitLevelAfterResume(measuredLevelDb, sourceDb, { inputLoudnessDb, loudnessDb })
+      : measuredLevelDb;
+  }
+
   // compressedChannels は、このタブのコンプレッサーを通り、静的補正 (Chrome の内部メイクアップの打ち消し) を
   // 掛けた音。sourceChannels はコンプレッサーを通る前の音。compressedChannels に Makeup とミキサーのゲインを
   // 掛けて outputChannels に書く。
@@ -588,11 +612,15 @@ export class TabChannelCore {
     }
     if (this.fullSilenceSec >= COMPRESSOR_RELEASED_SILENCE_SEC) {
       this.compressorSettlingSec = computeCompressorSettlingSec(this.attackMs);
+      // 長い無音で計測した音量を捨てたタブは、補正を上げない秒数が残っていることで見分ける
+      this.resumedAfterSilence = this.loudnessState.loudnessDb !== null || this.riseHoldSec > 0;
     } else if (this.fullSilenceSec === 0) {
       this.compressorSettlingSec = Math.max(0, this.compressorSettlingSec - dtSec);
     }
-    const compressorSettling = this.compressorSettlingSec > 0;
-    if (!compressorSettling || this.fullSilenceSec > 0) this.gainBeforeCurveChange = null;
+    if (this.compressorSettlingSec === 0) this.resumedAfterSilence = false;
+    if (this.compressorSettlingSec === 0 || this.fullSilenceSec > 0) {
+      this.gainBeforeCurveChange = null;
+    }
 
     // 初回発音時は、窓の平均がゲート以上の状態が窓の長さ (40 ms) 分続き、窓が鳴り始めた後の音で
     // 入れ替わってから初期音量を確定する。ブロックごとではなく窓の平均で見るため、窓より短い無音を
@@ -600,13 +628,8 @@ export class TabChannelCore {
     const onsetReady =
       this.loudnessState.loudnessDb !== null || this.windowAboveGateBlocks >= this.windowBlocks;
     const measuredLevelDb = onsetReady ? measureBalanceLevelDb(compressedMeanSquare) : null;
-    // 初期音量と、圧縮が掛かりきるまでの音量は、計測した音量と、掛かりきったときの音量 (静的カーブの出力) の
-    // 小さい方にする。掛かりきる前の大きい音量を使うと、圧縮で下がった分を「音源が静かになった」とみなし、10 秒の
-    // 保留の間小さく鳴り続ける。小さく見積もった分は、大きくなる向きの追従ですぐに直る
     const balanceLevelDb =
-      measuredLevelDb !== null && (compressorSettling || this.loudnessState.loudnessDb === null)
-        ? Math.min(measuredLevelDb, computeOutputDb(sourceDb, this.curveShape))
-        : measuredLevelDb;
+      measuredLevelDb === null ? null : this.levelWithoutSettling(measuredLevelDb, sourceDb);
     this.loudnessState = stepTabLoudness(this.loudnessState, {
       inputDb: onsetReady ? sourceDb : DB_FLOOR,
       balanceLevelDb,
@@ -663,10 +686,15 @@ export class TabChannelCore {
     const controlGainDb = this.autoBalanceGainDb + appliedAutoMakeupDb;
     const gainReductionDb =
       compressedMeanSquare <= 0 ? 0 : sourceDb - meanSquareToDb(compressedMeanSquare);
+    this.maxGainReductionDb = Math.max(this.maxGainReductionDb, gainReductionDb);
     const limitedControlGainDb =
       this.gainBeforeCurveChange === null
         ? controlGainDb
-        : limitGainRaiseToCompression(controlGainDb, this.gainBeforeCurveChange, gainReductionDb);
+        : limitGainRaiseToCompression(
+          controlGainDb,
+          this.gainBeforeCurveChange,
+          this.maxGainReductionDb,
+        );
     this.lastAppliedGain = { gainDb: limitedControlGainDb, gainReductionDb };
     const targetLinearGain = computeChannelLinearGain({
       ratioPercent: this.ratioPercent,

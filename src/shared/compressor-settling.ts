@@ -21,7 +21,7 @@ export type GainBeforeCurveChange = {
 
 // カーブを変えた後のゲイン gainDb を、変える前から実際に圧縮で下がった分までの引き上げに抑えた値を返す。
 // 圧縮が掛かる前にゲインを上げきると、その間大きすぎる音が出るため。下げるときは抑えない。
-// gainReductionDb は、いま圧縮で下がっている量 (dB)。
+// gainReductionDb は、変えてから今までに圧縮で下がった量の最大 (dB)。
 export const limitGainRaiseToCompression = (
   gainDb: number,
   before: GainBeforeCurveChange,
@@ -31,3 +31,26 @@ export const limitGainRaiseToCompression = (
   const addedReductionDb = Math.max(0, gainReductionDb - before.gainReductionDb);
   return Math.min(gainDb, before.gainDb + addedReductionDb);
 };
+
+// 音が止まる前に平均した音量。再開した直後の音量の上限を決めるのに使う
+export type AveragedLevels = {
+  // 圧縮前の音量 (dB)
+  inputLoudnessDb: number;
+  // 圧縮後の音量 (dB)
+  loudnessDb: number;
+};
+
+// 再開してから圧縮が掛かりきるまでの、圧縮後の音量 measuredLevelDb を、止まる前と同じだけ圧縮されたときの
+// 音量までに抑えた値を返す。掛かりきる前の大きい音量を使うと、その後に圧縮で下がった分を「音源が静かに
+// なった」とみなし、小さく鳴り続けるため。
+// 音源が止まる前の平均より大きければ (sourceDb > inputLoudnessDb)、その分は上限を上げる。
+// 静的カーブの出力を上限にしないのは、強弱のある音に遅い Attack を使うと、カーブどおりには圧縮されないため。
+export const limitLevelAfterResume = (
+  measuredLevelDb: number,
+  sourceDb: number,
+  averaged: AveragedLevels,
+): number =>
+  Math.min(
+    measuredLevelDb,
+    averaged.loudnessDb + Math.max(0, sourceDb - averaged.inputLoudnessDb),
+  );

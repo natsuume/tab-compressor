@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   computeCompressorSettlingSec,
   limitGainRaiseToCompression,
+  limitLevelAfterResume,
 } from './compressor-settling';
 
 describe('computeCompressorSettlingSec', () => {
@@ -27,5 +28,23 @@ describe('limitGainRaiseToCompression', () => {
 
   it('ゲインを下げるときは抑えない', () => {
     expect(limitGainRaiseToCompression(-15, before, 2)).toBe(-15);
+  });
+});
+
+describe('limitLevelAfterResume', () => {
+  const averaged = { inputLoudnessDb: -14, loudnessDb: -30 };
+
+  it('止まる前と同じ音量の音なら、止まる前の圧縮後の音量までに抑える', () => {
+    expect(limitLevelAfterResume(-14, -14, averaged)).toBe(-30);
+    expect(limitLevelAfterResume(-35, -14, averaged)).toBe(-35);
+  });
+
+  it('止まる前より大きい音なら、大きくなった分だけ上限を上げる', () => {
+    expect(limitLevelAfterResume(-4, -4, averaged)).toBe(-20);
+  });
+
+  it('止まる前より小さい音でも、上限は下げない', () => {
+    expect(limitLevelAfterResume(-31, -20, averaged)).toBe(-31);
+    expect(limitLevelAfterResume(-20, -20, averaged)).toBe(-30);
   });
 });

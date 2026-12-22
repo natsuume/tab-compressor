@@ -502,6 +502,21 @@ describe('TabChannelCore: タブごとのコンプレッサーを通した後の
     expect(snapshots.at(-1)?.outRmsDb).toBeGreaterThan(reachableDb - 1);
   });
 
+  it('Attack が遅く、圧縮がカーブどおりには掛からない音を止めて再開しても、目標を 1 dB 以上は上回らない', () => {
+    const curveShape: CurveShapeParams = { threshold: -40, knee: 10, ratio: 12 };
+    // 強弱のある音では、静的カーブの出力より圧縮後の音量が大きいまま落ち着く
+    const compressedDb = -24;
+    expect(computeOutputDb(-14, curveShape)).toBeLessThan(compressedDb - 5);
+    const core = new TabChannelCore(
+      SAMPLE_RATE,
+      createChannelOptions({ curveShape, attackMs: 1000 }),
+    );
+    feedChannelSeconds(core, 2.5, -14, { compressedDb });
+    feedChannelSeconds(core, 1.5, -100);
+    const { snapshots } = feedChannelSeconds(core, 6, -14, { compressedDb });
+    expect(Math.max(...snapshots.map((snapshot) => snapshot.outRmsDb))).toBeLessThan(-24 + 1);
+  });
+
   it('set-compressor コマンドで、手動 Makeup と自動 Makeup を切り替える', () => {
     const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ autoBalance: false }));
     expect(feedChannelSeconds(core, 1, -20).lastSnapshot?.autoMakeupDb).toBeNull();
