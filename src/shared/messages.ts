@@ -8,9 +8,8 @@ export type Msg =
   | { type: 'MONITOR_TAB'; tabId: number }
   // 自動有効化設定を ON にした直後に popup から送る。未操作のタブなら設定に従って ON にする
   | { type: 'APPLY_AUTO_ENABLE'; tabId: number }
-  // popup → SW: 全タブ共通のコンプレッサー設定 (版数付き) を storage に保存した後に送る
-  | { type: 'UPDATE_COMMON_COMPRESSOR_SETTINGS'; settings: CommonCompressorSettings }
-  // SW → Offscreen: 共通設定を、上書きが無いタブのコンプレッサーに反映させる。Offscreen は版数の新しい方だけを採る
+  // SW → Offscreen: 共通設定を、上書きが無いタブのコンプレッサーに反映させる。Offscreen は版数の新しい方だけを採る。
+  // SW は storage に保存された共通設定の変化を見て送る
   | { type: 'SET_COMMON_COMPRESSOR_SETTINGS'; settings: CommonCompressorSettings }
   // SW → Offscreen: タブごとの設定の上書きを、そのタブのコンプレッサーに反映させる。
   // SW は storage に保存された上書きの変化を見て送る

@@ -7,6 +7,12 @@ import {
 } from './auto-makeup';
 import { computeOutputDb, type CurveShapeParams } from './compressor-curve';
 import {
+  COMPRESSOR_RELEASED_SILENCE_SEC,
+  computeCompressorSettlingSec,
+  limitGainRaiseToCompression,
+  type GainBeforeCurveChange,
+} from './compressor-settling';
+import {
   COMPRESSOR_PRE_DELAY_SEC,
   DB_FLOOR,
   LEVELER_DOWN_APPLY_SMOOTHING_SEC,
@@ -53,6 +59,8 @@ export type TabChannelProcessorOptions = {
   manualMakeupGainDb: number;
   // このタブのコンプレッサーの圧縮カーブ。カーブを変えたときに、圧縮後の音量の変化を計算するために使う
   curveShape: CurveShapeParams;
+  // このタブのコンプレッサーの Attack (ms)。圧縮が掛かりきるまでの時間を見積もるために使う
+  attackMs: number;
 };
 
 export type TabChannelWorkletCommand =
@@ -62,6 +70,7 @@ export type TabChannelWorkletCommand =
     autoMakeup: boolean;
     manualMakeupGainDb: number;
     curveShape: CurveShapeParams;
+    attackMs: number;
   }
   | { type: 'set-mixer-settings'; autoBalance: boolean; targetLevelDb: number }
   | { type: 'reset-mixer' }
@@ -74,7 +83,7 @@ export type TabChannelWorkletSnapshot = {
   // Makeup とミキサーのゲインを掛けた後 (合算の手前) の音量とピーク (dBFS)
   outRmsDb: number;
   outPeakDb: number;
-  // 自動 Makeup のゲイン (dB)。自動 Makeup が OFF なら null
+  // 音に掛けている自動 Makeup のゲイン (dB)。自動 Makeup が OFF なら null
   autoMakeupDb: number | null;
   // ミキサーの自動補正と配分の合計 (dB)。自動追従が OFF か比率 0% なら null
   mixerAutoDb: number | null;
@@ -263,6 +272,14 @@ export class TabChannelCore {
   // 次に計測できたら自動 Makeup と自動補正に反映して null に戻す
   private curveShapeBeforeMeasurement: CurveShapeParams | null = null;
 
+  private attackMs: number;
+  // 圧縮が掛かりきるまでの残り時間 (秒)。鳴り始め・再開・カーブの変更で始まり、音が出ている間だけ減る
+  private compressorSettlingSec: number;
+  // 再生中にカーブを変えたときの、変える直前の状態。圧縮が掛かりきったら null に戻す
+  private gainBeforeCurveChange: GainBeforeCurveChange | null = null;
+  // 直前のブロックで音に掛けたゲイン (自動補正 + 自動 Makeup) と、圧縮で下がっていた量 (dB)
+  private lastAppliedGain: GainBeforeCurveChange = { gainDb: 0, gainReductionDb: 0 };
+
   private autoMakeupState: AutoMakeupState = INITIAL_AUTO_MAKEUP_STATE;
   private loudnessState: TabLoudnessState = INITIAL_TAB_LOUDNESS_STATE;
   private autoBalanceGainDb = 0;
@@ -309,6 +326,8 @@ export class TabChannelCore {
     this.autoMakeup = options.autoMakeup;
     this.manualMakeupGainDb = options.manualMakeupGainDb;
     this.curveShape = options.curveShape;
+    this.attackMs = options.attackMs;
+    this.compressorSettlingSec = computeCompressorSettlingSec(options.attackMs);
     const initialWeight = ratioPercentToWeight(options.ratioPercent);
     this.currentLinearGain = Math.min(1, initialWeight) * dbToLinear(options.manualMakeupGainDb);
     this.group.updateChannel(this.tabId, initialWeight, false);
@@ -345,6 +364,7 @@ export class TabChannelCore {
           this.switchAutoMakeup(command.autoMakeup);
         }
         this.manualMakeupGainDb = command.manualMakeupGainDb;
+        this.attackMs = command.attackMs;
         this.setCurveShape(command.curveShape);
         break;
       }
@@ -413,12 +433,16 @@ export class TabChannelCore {
   private setAutoMakeupState(next: AutoMakeupState): void {
     const levelShiftDb = next.gainDb - this.autoMakeupState.gainDb;
     const targetBeforeMakeupDb = this.targetBeforeMakeupDb();
+    // 長い無音から再開した後の、補正を上げない間は、上限で切られる前の値を使わない。使うと、自動 Makeup が
+    // 揺れたときに、自動補正と自動 Makeup の合計が上がるため
+    const neededGainDb =
+      this.riseHoldSec > 0 ? this.autoBalanceGainDb : this.neededAutoBalanceGainDb();
     // 自動 Makeup は音が出ているブロックでだけ動く。無音が明けた最初のブロックではまだ音が出ていない状態に
     // 見えるため、音が出ていないタブの上限 (0 dB) は使わない
     this.autoBalanceGainDb = compensateLevelShift(
       this.autoBalanceGainDb,
       levelShiftDb,
-      this.neededAutoBalanceGainDb(),
+      neededGainDb,
       MIXER_CONFIG.maxAutoGainDb,
     );
     this.loudnessState = compensateLevelsBeforeRise(
@@ -457,6 +481,8 @@ export class TabChannelCore {
     ) {
       return;
     }
+    this.compressorSettlingSec = computeCompressorSettlingSec(this.attackMs);
+    if (this.isPlayingNow()) this.gainBeforeCurveChange = this.lastAppliedGain;
     const { inputLoudnessDb, loudnessDb } = this.loudnessState;
     if (inputLoudnessDb === null || loudnessDb === null) {
       this.curveShapeBeforeMeasurement ??= previous;
@@ -560,6 +586,13 @@ export class TabChannelCore {
       this.autoBalanceGainDb = Math.min(this.autoBalanceGainDb, 0);
       this.windowAboveGateBlocks = 0;
     }
+    if (this.fullSilenceSec >= COMPRESSOR_RELEASED_SILENCE_SEC) {
+      this.compressorSettlingSec = computeCompressorSettlingSec(this.attackMs);
+    } else if (this.fullSilenceSec === 0) {
+      this.compressorSettlingSec = Math.max(0, this.compressorSettlingSec - dtSec);
+    }
+    const compressorSettling = this.compressorSettlingSec > 0;
+    if (!compressorSettling || this.fullSilenceSec > 0) this.gainBeforeCurveChange = null;
 
     // 初回発音時は、窓の平均がゲート以上の状態が窓の長さ (40 ms) 分続き、窓が鳴り始めた後の音で
     // 入れ替わってから初期音量を確定する。ブロックごとではなく窓の平均で見るため、窓より短い無音を
@@ -567,11 +600,11 @@ export class TabChannelCore {
     const onsetReady =
       this.loudnessState.loudnessDb !== null || this.windowAboveGateBlocks >= this.windowBlocks;
     const measuredLevelDb = onsetReady ? measureBalanceLevelDb(compressedMeanSquare) : null;
-    // 初期音量は、計測した音量と、圧縮が掛かりきったときの音量 (静的カーブの出力) の小さい方にする。Attack が
-    // 遅いと、鳴り始めは圧縮が掛かりきっていない。その音量で確定すると、圧縮で下がった分を「音源が静かになった」と
-    // みなし、10 秒の保留の間小さく鳴り続ける。小さく見積もった分は、大きくなる向きの追従ですぐに直る
+    // 初期音量と、圧縮が掛かりきるまでの音量は、計測した音量と、掛かりきったときの音量 (静的カーブの出力) の
+    // 小さい方にする。掛かりきる前の大きい音量を使うと、圧縮で下がった分を「音源が静かになった」とみなし、10 秒の
+    // 保留の間小さく鳴り続ける。小さく見積もった分は、大きくなる向きの追従ですぐに直る
     const balanceLevelDb =
-      measuredLevelDb !== null && this.loudnessState.loudnessDb === null
+      measuredLevelDb !== null && (compressorSettling || this.loudnessState.loudnessDb === null)
         ? Math.min(measuredLevelDb, computeOutputDb(sourceDb, this.curveShape))
         : measuredLevelDb;
     this.loudnessState = stepTabLoudness(this.loudnessState, {
@@ -626,12 +659,21 @@ export class TabChannelCore {
       this.curveShapeBeforeMeasurement === null
         ? this.autoMakeupState.gainDb
         : Math.min(this.autoMakeupState.gainDb, 0);
+    // 再生中にカーブを変えた後、圧縮が掛かりきるまでは、実際に圧縮で下がった分までしかゲインを上げない
+    const controlGainDb = this.autoBalanceGainDb + appliedAutoMakeupDb;
+    const gainReductionDb =
+      compressedMeanSquare <= 0 ? 0 : sourceDb - meanSquareToDb(compressedMeanSquare);
+    const limitedControlGainDb =
+      this.gainBeforeCurveChange === null
+        ? controlGainDb
+        : limitGainRaiseToCompression(controlGainDb, this.gainBeforeCurveChange, gainReductionDb);
+    this.lastAppliedGain = { gainDb: limitedControlGainDb, gainReductionDb };
     const targetLinearGain = computeChannelLinearGain({
       ratioPercent: this.ratioPercent,
       autoBalance: this.autoBalance,
       autoBalanceGainDb: this.autoBalanceGainDb,
       allocationGainDb: this.allocationGainDb,
-      makeupGainDb: this.manualMakeupGainDb + appliedAutoMakeupDb,
+      makeupGainDb: this.manualMakeupGainDb + limitedControlGainDb - this.autoBalanceGainDb,
     });
 
     // 反映を待つ間に適用中のゲインを下げるときは、滑らかに変えずにすぐ下げる。変えてすぐに再開すると、下がりきる
@@ -689,7 +731,7 @@ export class TabChannelCore {
       inPeakDb: linearToDb(sourcePeak),
       outRmsDb: meanSquareToDb(outMeanSquare),
       outPeakDb: linearToDb(outputPeak),
-      autoMakeupDb,
+      autoMakeupDb: this.autoMakeup ? appliedAutoMakeupDb : null,
       mixerAutoDb:
         this.autoBalance && this.ratioPercent > 0
           ? this.autoBalanceGainDb + this.allocationGainDb

@@ -135,6 +135,7 @@ export const createTabAudioGraph = (
     autoMakeup: params.autoMakeup,
     manualMakeupGainDb: params.manualMakeupGainDb,
     curveShape: pickCurveShape(params),
+    attackMs: params.attackMs,
   };
   const channelNode = new AudioWorkletNode(ctx, TAB_CHANNEL_PROCESSOR_NAME, {
     numberOfInputs: 2,
@@ -184,6 +185,7 @@ export const applyCompressorParams = (
     autoMakeup: params.autoMakeup,
     manualMakeupGainDb: params.manualMakeupGainDb,
     curveShape: pickCurveShape(params),
+    attackMs: params.attackMs,
   });
 };
 

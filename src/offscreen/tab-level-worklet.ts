@@ -35,6 +35,7 @@ const DEFAULT_CHANNEL_OPTIONS: TabChannelProcessorOptions = {
   autoMakeup: false,
   manualMakeupGainDb: 0,
   curveShape: { threshold: 0, knee: 0, ratio: 1 },
+  attackMs: 0,
 };
 
 class TabChannelWorkletProcessor extends AudioWorkletProcessor {

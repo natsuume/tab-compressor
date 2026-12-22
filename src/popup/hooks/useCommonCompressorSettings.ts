@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Msg } from '@/shared/messages';
 import {
   DEFAULT_COMMON_COMPRESSOR_SETTINGS,
   loadCommonCompressorSettings,
@@ -90,10 +89,8 @@ export const useCommonCompressorSettings = (): UseCommonCompressorSettingsResult
         }).catch(() => undefined);
       }
     });
-    const done = saved.then(async (settingsToSave) => {
-      const message: Msg = { type: 'UPDATE_COMMON_COMPRESSOR_SETTINGS', settings: settingsToSave };
-      await chrome.runtime.sendMessage(message);
-    });
+    // 鳴っている音への反映は、SW が storage の変化を見て行う (useTabCompressorOverride と同じ)
+    const done = saved.then(() => undefined);
     waitingSaveRef.current = { patch, done };
     return done;
   }, []);

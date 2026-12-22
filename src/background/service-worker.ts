@@ -12,7 +12,11 @@ import {
 } from '@/shared/auto-enable-settings';
 import { decideTabBadge } from '@/shared/tab-badge';
 import { decideToggleAction, resolveTurnOnState } from '@/shared/tab-toggle';
-import { DEFAULT_COMMON_COMPRESSOR_SETTINGS, loadCommonCompressorSettings } from '@/shared/common-compressor-settings';
+import {
+  COMMON_COMPRESSOR_SETTINGS_STORAGE_KEY,
+  DEFAULT_COMMON_COMPRESSOR_SETTINGS,
+  loadCommonCompressorSettings,
+} from '@/shared/common-compressor-settings';
 import { DEFAULT_MIXER_SETTINGS, loadMixerSettings } from '@/shared/mixer-settings';
 import { isPageChange } from '@/shared/page-change';
 import {
@@ -426,12 +430,6 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
 
   const handle = async (): Promise<{ ok: boolean; error?: string }> => {
     try {
-      if (raw.type === 'UPDATE_COMMON_COMPRESSOR_SETTINGS') {
-        if (await chrome.offscreen.hasDocument()) {
-          await sendToOffscreen({ type: 'SET_COMMON_COMPRESSOR_SETTINGS', settings: raw.settings });
-        }
-        return { ok: true };
-      }
       if (raw.type === 'UPDATE_MIXER_SETTINGS') {
         if (await chrome.offscreen.hasDocument()) {
           await sendToOffscreen({ type: 'SET_MIXER_SETTINGS', settings: raw.settings });
@@ -580,6 +578,22 @@ const applyTabCompressorOverride = async (tabId: number): Promise<void> => {
     compressorOverride: await loadTabCompressorOverride(tabId),
   });
 };
+
+// 保存された全タブ共通の設定を、上書きが無いタブのコンプレッサーに反映する。
+const applyCommonCompressorSettings = async (): Promise<void> => {
+  if (!(await chrome.offscreen.hasDocument())) return;
+  await sendToOffscreen({
+    type: 'SET_COMMON_COMPRESSOR_SETTINGS',
+    settings: await loadCommonCompressorSettings(),
+  });
+};
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !(COMMON_COMPRESSOR_SETTINGS_STORAGE_KEY in changes)) return;
+  void applyCommonCompressorSettings().catch((err: unknown) => {
+    console.warn('[tab-volume-balancer] apply common compressor settings failed', err);
+  });
+});
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'session') return;

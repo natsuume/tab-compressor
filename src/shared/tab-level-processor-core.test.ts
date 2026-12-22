@@ -25,6 +25,7 @@ const createChannelOptions = (
   autoMakeup: false,
   manualMakeupGainDb: 0,
   curveShape: NO_COMPRESSION,
+  attackMs: 5,
   ...overrides,
 });
 
@@ -442,19 +443,78 @@ describe('TabChannelCore: タブごとのコンプレッサーを通した後の
     expect(Math.abs(outputLevelDb(lastOutput) - reachableDb)).toBeLessThan(1);
   });
 
+  // 音量が変わらない音 (-14 dB) を、圧縮が attackSec 秒かけて fromDb から toDb まで掛かっていくように流し、
+  // 続けて restSec 秒流す
+  const feedWhileCompressing = (
+    core: TabChannelCore,
+    fromDb: number,
+    toDb: number,
+    attackSec: number,
+    restSec: number,
+  ): TabChannelWorkletSnapshot[] => {
+    const stepCount = 20;
+    const snapshots: TabChannelWorkletSnapshot[] = [];
+    for (let step = 0; step < stepCount; step += 1) {
+      const compressedDb = fromDb + ((toDb - fromDb) * step) / stepCount;
+      snapshots.push(...feedChannelSeconds(core, attackSec / stepCount, -14, { compressedDb }).snapshots);
+    }
+    snapshots.push(...feedChannelSeconds(core, restSec, -14, { compressedDb: toDb }).snapshots);
+    return snapshots;
+  };
+
+  it.each([2, 61])('Attack が遅いタブを %i 秒止めて再開しても、3 秒後には目標の 1 dB 以内で鳴る', (silentSec) => {
+    const curveShape: CurveShapeParams = { threshold: -40, knee: 10, ratio: 12 };
+    const settledDb = computeOutputDb(-14, curveShape);
+    const core = new TabChannelCore(
+      SAMPLE_RATE,
+      createChannelOptions({ targetLevelDb: -40, curveShape, attackMs: 1000 }),
+    );
+    feedWhileCompressing(core, -14, settledDb, 1, 10);
+    feedChannelSeconds(core, silentSec, -100);
+    const snapshots = feedWhileCompressing(core, -14, settledDb, 1, 2);
+    expect(Math.abs((snapshots.at(-1)?.outRmsDb ?? Number.NaN) - -40)).toBeLessThan(1);
+  });
+
+  it.each([
+    { autoBalance: true, autoMakeup: false },
+    { autoBalance: true, autoMakeup: true },
+    { autoBalance: false, autoMakeup: true },
+  ])('Attack が遅いタブで再生中に圧縮を強めても、掛かりきるまでの間に音量が 1 dB を超えて上がらない (%o)', (overrides) => {
+    const curveShape: CurveShapeParams = { threshold: -34, knee: 0, ratio: 6 };
+    const core = new TabChannelCore(
+      SAMPLE_RATE,
+      createChannelOptions({ ...overrides, attackMs: 1000 }),
+    );
+    const before = outputLevelDb(feedChannelSeconds(core, 8, -14).lastOutput);
+    core.handleCommand({
+      type: 'set-compressor',
+      attackMs: 1000,
+      autoMakeup: overrides.autoMakeup,
+      manualMakeupGainDb: 0,
+      curveShape,
+    });
+    const snapshots = feedWhileCompressing(core, -14, computeOutputDb(-14, curveShape), 1, 4);
+    expect(Math.max(...snapshots.map((snapshot) => snapshot.outRmsDb))).toBeLessThan(before + 1);
+    // 自動追従が OFF のときは、自動 Makeup の上限 (+12 dB) までしか補わない
+    const reachableDb = overrides.autoBalance
+      ? before
+      : Math.min(before, computeOutputDb(-14, curveShape) + 12);
+    expect(snapshots.at(-1)?.outRmsDb).toBeGreaterThan(reachableDb - 1);
+  });
+
   it('set-compressor コマンドで、手動 Makeup と自動 Makeup を切り替える', () => {
     const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ autoBalance: false }));
     expect(feedChannelSeconds(core, 1, -20).lastSnapshot?.autoMakeupDb).toBeNull();
 
-    core.handleCommand({ type: 'set-compressor', autoMakeup: false, manualMakeupGainDb: 6, curveShape: NO_COMPRESSION });
+    core.handleCommand({ type: 'set-compressor', attackMs: 5, autoMakeup: false, manualMakeupGainDb: 6, curveShape: NO_COMPRESSION });
     expect(outputLevelDb(feedChannelSeconds(core, 3, -20).lastOutput)).toBeCloseTo(-14, 1);
 
-    core.handleCommand({ type: 'set-compressor', autoMakeup: true, manualMakeupGainDb: 0, curveShape: NO_COMPRESSION });
+    core.handleCommand({ type: 'set-compressor', attackMs: 5, autoMakeup: true, manualMakeupGainDb: 0, curveShape: NO_COMPRESSION });
     const { lastSnapshot, lastOutput } = feedChannelSeconds(core, 14, -20, { compressedDb: -25 });
     expect(lastSnapshot?.autoMakeupDb).toBeCloseTo(5, 1);
     expect(outputLevelDb(lastOutput)).toBeCloseTo(-20, 1);
 
-    core.handleCommand({ type: 'set-compressor', autoMakeup: false, manualMakeupGainDb: 0, curveShape: NO_COMPRESSION });
+    core.handleCommand({ type: 'set-compressor', attackMs: 5, autoMakeup: false, manualMakeupGainDb: 0, curveShape: NO_COMPRESSION });
     expect(feedChannelSeconds(core, 1, -20).lastSnapshot?.autoMakeupDb).toBeNull();
   });
 
@@ -504,6 +564,7 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
   const setCurve = (core: TabChannelCore, curveShape: CurveShapeParams): void => {
     core.handleCommand({
       type: 'set-compressor',
+      attackMs: 5,
       autoMakeup: false,
       manualMakeupGainDb: 0,
       curveShape,
@@ -616,6 +677,7 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
     feedChannelSeconds(core, silentSec, -100);
     core.handleCommand({
       type: 'set-compressor',
+      attackMs: 5,
       autoMakeup: true,
       manualMakeupGainDb: 0,
       curveShape: after,
@@ -647,6 +709,7 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
     feedChannelSeconds(core, silentSec, -100);
     core.handleCommand({
       type: 'set-compressor',
+      attackMs: 5,
       autoMakeup: true,
       manualMakeupGainDb: 0,
       curveShape: MAKEUP_CURVE,
@@ -666,6 +729,7 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
     feedChannelSeconds(core, 61, -100);
     core.handleCommand({
       type: 'set-compressor',
+      attackMs: 5,
       autoMakeup: true,
       manualMakeupGainDb: 0,
       curveShape: MAKEUP_CURVE,
@@ -685,6 +749,7 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
       feedChannelSeconds(core, 61, -100);
       core.handleCommand({
         type: 'set-compressor',
+        attackMs: 5,
         autoMakeup: true,
         manualMakeupGainDb: 0,
         curveShape: after,
@@ -704,6 +769,7 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
     feedChannelSeconds(core, 0.1, -100);
     core.handleCommand({
       type: 'set-compressor',
+      attackMs: 5,
       autoMakeup: true,
       manualMakeupGainDb: 0,
       curveShape: MAKEUP_CURVE,
@@ -730,6 +796,7 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
     feedChannelSeconds(core, 1, -100);
     core.handleCommand({
       type: 'set-compressor',
+      attackMs: 5,
       autoMakeup: true,
       manualMakeupGainDb: 0,
       curveShape: veryStrong,
@@ -760,6 +827,7 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
     feedCompressed(core, 0.5, -14, MAKEUP_CURVE);
     core.handleCommand({
       type: 'set-compressor',
+      attackMs: 5,
       autoMakeup: true,
       manualMakeupGainDb: 0,
       curveShape: NO_COMPRESSION,
@@ -777,6 +845,7 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
     const before = outputLevelDb(feedCompressed(core, 5, -2, WEAK_CURVE).lastOutput);
     core.handleCommand({
       type: 'set-compressor',
+      attackMs: 5,
       autoMakeup: true,
       manualMakeupGainDb: 0,
       curveShape: { threshold: -14, knee: 10, ratio: 3 },
@@ -797,6 +866,7 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
     feedCompressed(core, 5, -24, MAKEUP_CURVE);
     core.handleCommand({
       type: 'set-compressor',
+      attackMs: 5,
       autoMakeup: true,
       manualMakeupGainDb: 0,
       curveShape: MAKEUP_CURVE,
@@ -814,6 +884,7 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
     feedChannelSeconds(core, silentSec, -100);
     core.handleCommand({
       type: 'set-compressor',
+      attackMs: 5,
       autoMakeup: true,
       manualMakeupGainDb: 0,
       curveShape: NO_COMPRESSION,
@@ -833,6 +904,7 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
     feedChannelSeconds(core, 61, -100);
     core.handleCommand({
       type: 'set-compressor',
+      attackMs: 5,
       autoMakeup: true,
       manualMakeupGainDb: 0,
       curveShape: NO_COMPRESSION,
@@ -855,6 +927,7 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
     for (const curveShape of [MAKEUP_CURVE, NO_COMPRESSION]) {
       core.handleCommand({
         type: 'set-compressor',
+        attackMs: 5,
         autoMakeup: true,
         manualMakeupGainDb: 0,
         curveShape,
@@ -871,6 +944,7 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
     feedChannelSeconds(core, 61, -100);
     core.handleCommand({
       type: 'set-compressor',
+      attackMs: 5,
       autoMakeup: true,
       manualMakeupGainDb: 0,
       curveShape: MAKEUP_CURVE,
@@ -887,7 +961,7 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
     expect(settled.lastSnapshot?.autoMakeupDb).toBeCloseTo(10, 1);
     expect(outputLevelDb(settled.lastOutput)).toBeCloseTo(TARGET_LEVEL_DB, 1);
 
-    core.handleCommand({ type: 'set-compressor', ...options, autoMakeup: false });
+    core.handleCommand({ type: 'set-compressor', attackMs: 5, ...options, autoMakeup: false });
     const { lastOutput } = feedChannelSeconds(core, 1.5, -14, { compressedDb: -24 });
     expect(Math.abs(outputLevelDb(lastOutput) - TARGET_LEVEL_DB)).toBeLessThan(1);
   });
