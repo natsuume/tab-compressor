@@ -618,6 +618,39 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
     expect(Math.abs((snapshot?.outRmsDb ?? Number.NaN) - TARGET_LEVEL_DB)).toBeLessThan(1);
   });
 
+  it.each([5, 61])('%i 秒の無音の間に、自動 Makeup を ON にして圧縮も強めても、再開した 1 秒後には目標の 1 dB 以内で鳴る', (silentSec) => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions());
+    feedCompressed(core, 5, -24, NO_COMPRESSION);
+    feedChannelSeconds(core, silentSec, -100);
+    core.handleCommand({
+      type: 'set-compressor',
+      autoMakeup: true,
+      manualMakeupGainDb: 0,
+      curveShape: MAKEUP_CURVE,
+    });
+    const { lastOutput } = feedCompressed(core, 1, -24, MAKEUP_CURVE);
+    expect(Math.abs(outputLevelDb(lastOutput) - TARGET_LEVEL_DB)).toBeLessThan(1);
+  });
+
+  it('長い無音の間に圧縮を変え、前より大きい音で再開しても、1 秒後には目標の 1 dB 以内で鳴る', () => {
+    const slightlyWeaker: CurveShapeParams = { threshold: -34, knee: 0, ratio: 2 };
+    const core = new TabChannelCore(
+      SAMPLE_RATE,
+      createChannelOptions({ autoMakeup: true, curveShape: slightlyWeaker }),
+    );
+    // -36 dB の音は圧縮されないので、自動 Makeup は 0 dB で落ち着く
+    feedCompressed(core, 14, -36, slightlyWeaker);
+    feedChannelSeconds(core, 61, -100);
+    core.handleCommand({
+      type: 'set-compressor',
+      autoMakeup: true,
+      manualMakeupGainDb: 0,
+      curveShape: MAKEUP_CURVE,
+    });
+    const { lastOutput } = feedCompressed(core, 1, -23, MAKEUP_CURVE);
+    expect(Math.abs(outputLevelDb(lastOutput) - TARGET_LEVEL_DB)).toBeLessThan(1);
+  });
+
   it('自動追従が OFF でも、カーブを変えた分は自動 Makeup がすぐに補い、出力は入力の音量から 1 dB 以上は離れない', () => {
     const snapshot = resumeWithAutoMakeup(0, -24, NO_COMPRESSION, MAKEUP_CURVE, { autoBalance: false });
     expect(Math.abs((snapshot?.outRmsDb ?? Number.NaN) - (-24))).toBeLessThan(1);

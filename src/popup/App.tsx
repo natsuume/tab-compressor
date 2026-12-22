@@ -166,8 +166,10 @@ export const App = () => {
     [setMixerRatio],
   );
 
+  // 対象のタブとその上書きを読み込むまでは、共通の設定とタブの設定のどちらを編集するかが決まらない。
+  // 対象のタブが無いと決まったときは、共通の設定を編集できる
   const compressorControlsDisabled =
-    !isCommonSettingsReady || (tabId !== null && !isTabOverrideReady);
+    !isCommonSettingsReady || !isTabIdResolved || (tabId !== null && !isTabOverrideReady);
 
   return (
     <div className="app">

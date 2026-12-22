@@ -11,6 +11,8 @@ import {
 export type UseTabCompressorOverrideResult = {
   // このタブの設定の上書き。無ければ null
   override: TabCompressorOverride | null;
+  // 上書きがあるかがわかったか。読み込みに失敗したときは false のままにする。上書きが無いものとして扱うと、
+  // このタブだけのつもりの変更を全タブ共通の設定に保存してしまうため
   isReady: boolean;
   save: (next: TabCompressorOverride) => Promise<void>;
 };
@@ -31,8 +33,8 @@ export const useTabCompressorOverride = (tabId: number | null): UseTabCompressor
       if (cancelled) return;
       setOverride(loaded);
       setIsReady(true);
-    }).catch(() => {
-      if (!cancelled) setIsReady(true);
+    }).catch((err: unknown) => {
+      console.warn('[tab-volume-balancer] load tab compressor override failed', err);
     });
 
     const onChanged = (
@@ -43,6 +45,7 @@ export const useTabCompressorOverride = (tabId: number | null): UseTabCompressor
       const change = changes[key];
       if (change === undefined || pendingSaveCountRef.current > 0) return;
       setOverride(normalizeTabCompressorOverride(change.newValue));
+      setIsReady(true);
     };
     chrome.storage.onChanged.addListener(onChanged);
 

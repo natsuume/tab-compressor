@@ -30,7 +30,7 @@ export const CompressorScopeToggle = ({
         {usesTabOverride ? '編集中: このタブだけの設定' : '編集中: 全タブ共通の設定'}
       </span>
       <span id={disabledReasonId} className="visually-hidden">
-        設定を読み込んでいるか、対象のタブを取得できていません
+        設定を読み込んでいるか、設定または対象のタブを取得できていません。続く場合は popup を開き直してください
       </span>
     </div>
   );

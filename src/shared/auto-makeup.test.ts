@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AUTO_MAKEUP_CONFIG,
   INITIAL_AUTO_MAKEUP_STATE,
+  settledAutoMakeupState,
   shiftAutoMakeupForCurveChange,
   stepAutoMakeup,
   updateExponentialAverage,
@@ -118,6 +119,14 @@ describe('stepAutoMakeup', () => {
     expect(state).toEqual(stateBefore);
     expect(measurement).toEqual(measurementBefore);
     expect(next).not.toBe(state);
+  });
+});
+
+describe('settledAutoMakeupState', () => {
+  it('圧縮前と圧縮後の音量の差を、下限と上限の範囲でゲインにする', () => {
+    expect(settledAutoMakeupState(5)).toEqual({ gainDb: 5 });
+    expect(settledAutoMakeupState(20).gainDb).toBe(AUTO_MAKEUP_CONFIG.maxGainDb);
+    expect(settledAutoMakeupState(-20).gainDb).toBe(AUTO_MAKEUP_CONFIG.minGainDb);
   });
 });
 

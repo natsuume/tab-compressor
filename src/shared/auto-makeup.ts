@@ -37,6 +37,13 @@ export const INITIAL_AUTO_MAKEUP_STATE: AutoMakeupState = {
   gainDb: 0,
 };
 
+// 音量の平均から、自動ゲインが収束する値を直接求めた状態を返す。
+// residualDb は「圧縮前の音量 - 圧縮後の音量」。範囲を超える分は config の下限・上限で切る。
+export const settledAutoMakeupState = (
+  residualDb: number,
+  config: AutoMakeupConfig = AUTO_MAKEUP_CONFIG,
+): AutoMakeupState => ({ gainDb: clampDb(residualDb, config.minGainDb, config.maxGainDb) });
+
 // コンプレッサーのカーブを変えて、圧縮後の音量が levelShiftDb だけ変わるときの状態を返す。
 // 自動ゲインは「圧縮前の音量 - 圧縮後の音量」に収束するので、同じ大きさだけ反対向きに動かせば、
 // 計測し直すのを待たずに新しいカーブでの値になる。範囲を超える分は config の下限・上限で切る。
