@@ -249,6 +249,8 @@ export class TabChannelCore {
   private autoMakeup: boolean;
   private manualMakeupGainDb: number;
   private curveShape: CurveShapeParams;
+  // 計測した音量が無い間にカーブを変えたときの、変える前のカーブ。次に計測できたら自動補正に反映して null に戻す
+  private curveShapeBeforeMeasurement: CurveShapeParams | null = null;
 
   private autoMakeupState: AutoMakeupState = INITIAL_AUTO_MAKEUP_STATE;
   private loudnessState: TabLoudnessState = INITIAL_TAB_LOUDNESS_STATE;
@@ -342,6 +344,7 @@ export class TabChannelCore {
         this.autoBalanceGainDb = 0;
         this.effectiveOtherWeightSq = 0;
         this.allocationGainDb = 0;
+        this.curveShapeBeforeMeasurement = null;
         this.windowAboveGateBlocks = 0;
         this.sourceEnergyRing.reset();
         this.compressedEnergyRing.reset();
@@ -393,13 +396,16 @@ export class TabChannelCore {
   private setCurveShape(next: CurveShapeParams): void {
     const previous = this.curveShape;
     this.curveShape = next;
-    const { inputLoudnessDb } = this.loudnessState;
     if (
-      inputLoudnessDb === null
-      || (previous.threshold === next.threshold
-        && previous.knee === next.knee
-        && previous.ratio === next.ratio)
+      previous.threshold === next.threshold
+      && previous.knee === next.knee
+      && previous.ratio === next.ratio
     ) {
+      return;
+    }
+    const { inputLoudnessDb } = this.loudnessState;
+    if (inputLoudnessDb === null) {
+      this.curveShapeBeforeMeasurement ??= previous;
       return;
     }
     const levelShiftAt = (inputDb: number): number =>
@@ -409,6 +415,23 @@ export class TabChannelCore {
       this.loudnessState,
       levelShiftAt,
       this.targetBeforeMakeupDb(),
+    );
+  }
+
+  // 計測した音量が無い間に変えたカーブの分を、音量を計測できた時点で自動補正に反映する。
+  // 長い無音で計測した音量を捨てた後も、下げていた自動補正は残る (mixer-activity.ts)。反映しないと、
+  // その間に圧縮を強めたタブが、再開した後に小さく鳴り続ける。補正は 0 dB より上げない。
+  private applyCurveChangeBeforeMeasurement(): void {
+    const previous = this.curveShapeBeforeMeasurement;
+    const { inputLoudnessDb, loudnessDb } = this.loudnessState;
+    if (previous === null || inputLoudnessDb === null || loudnessDb === null) return;
+    this.curveShapeBeforeMeasurement = null;
+    const levelShiftDb =
+      computeOutputDb(inputLoudnessDb, this.curveShape) - computeOutputDb(inputLoudnessDb, previous);
+    const neededGainBeforeChangeDb = this.targetBeforeMakeupDb() - (loudnessDb - levelShiftDb);
+    this.autoBalanceGainDb = Math.min(
+      0,
+      compensateLevelShift(this.autoBalanceGainDb, levelShiftDb, neededGainBeforeChangeDb),
     );
   }
 
@@ -473,6 +496,7 @@ export class TabChannelCore {
       silenceDtSec: dtSec,
       autoBalanceGainDb: this.autoBalanceGainDb,
     });
+    this.applyCurveChangeBeforeMeasurement();
     if (!this.autoBalance && this.loudnessState.levelsBeforeRise !== null) {
       this.loudnessState = { ...this.loudnessState, levelsBeforeRise: null };
     }

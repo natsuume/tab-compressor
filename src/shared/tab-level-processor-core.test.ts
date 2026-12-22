@@ -542,6 +542,37 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
     expect(Math.abs(outputLevelDb(lastOutput) - TARGET_LEVEL_DB)).toBeLessThan(1);
   });
 
+  // sourceDb の音を鳴らした後の無音 silentSec 秒の間に、圧縮のカーブを curveShapes の順に変え、
+  // 最後のカーブで再開した 1 秒後の出力の音量を返す
+  const outputDbAfterResume = (
+    silentSec: number,
+    sourceDb: number,
+    curveShapes: readonly [CurveShapeParams, ...CurveShapeParams[]],
+  ): number => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ curveShape: WEAK_CURVE }));
+    feedCompressed(core, 5, sourceDb, WEAK_CURVE);
+    feedChannelSeconds(core, silentSec, -100);
+    let current = WEAK_CURVE;
+    for (const curveShape of curveShapes) {
+      current = curveShape;
+      setCurve(core, current);
+      feedChannelSeconds(core, 0.1, -100);
+    }
+    return outputLevelDb(feedCompressed(core, 1, sourceDb, current).lastOutput);
+  };
+
+  it('1 分以上無音の間に圧縮を強めても、再開した 1 秒後には目標の 1 dB 以内で鳴る', () => {
+    const slightlyStronger: CurveShapeParams = { threshold: -20, knee: 10, ratio: 6 };
+    expect(computeOutputDb(-8, WEAK_CURVE) - computeOutputDb(-8, slightlyStronger)).toBeGreaterThan(4);
+    const outputDb = outputDbAfterResume(61, -8, [slightlyStronger]);
+    expect(Math.abs(outputDb - TARGET_LEVEL_DB)).toBeLessThan(1);
+  });
+
+  it.each([5, 61])('%i 秒の無音の間に圧縮を強めてから元に戻しても、再開した 1 秒後には目標の 1 dB 以内で鳴る', (silentSec) => {
+    const outputDb = outputDbAfterResume(silentSec, -20, [STRONG_CURVE, WEAK_CURVE]);
+    expect(Math.abs(outputDb - TARGET_LEVEL_DB)).toBeLessThan(1);
+  });
+
   it('自動 Makeup を ON から OFF にしても、1.5 秒後には目標の 1 dB 以内に戻る', () => {
     const options = { autoMakeup: true, manualMakeupGainDb: 0, curveShape: NO_COMPRESSION };
     const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions(options));

@@ -792,20 +792,21 @@ export const measureBalanceLevelDb = (compressedMeanSquare: number): number | nu
 // 同じ大きさだけ反対向きに動かすので、変更の前後で出力の音量は変わらない。
 // 音源の音量の変化と違って変化の大きさがわかっているため、上げる向きの速さの上限は掛けない。
 // neededGainDb は、変わる前の音量を目標に揃えるのに必要な補正 (範囲を掛ける前の、目標の音量 - 揃える音量)。
-// 自動補正が範囲の端で止まっているときは、止まった値ではなく neededGainDb から動かす。止まった値から
-// 動かすと、圧縮を強めてから元に戻したときなどに補正が必要以上に下がり、上げ直す間小さく鳴るため。
+// 揃える音量が上がる向きでは、変わった後に必要な補正 (今の補正の方が低ければ今の補正) より下げない。
+// 今の補正は、範囲の上限や一時停止中の 0 dB で切られて neededGainDb より低いことがあり、そこから変化の分を
+// すべて引くと、圧縮を強めてから元に戻したときなどに補正が下がりすぎて、上げ直す間小さく鳴るため。
 export const compensateLevelShift = (
   autoBalanceGainDb: number,
   levelShiftDb: number,
   neededGainDb: number,
   config: MixerConfig = MIXER_CONFIG,
 ): number => {
-  const { minAutoGainDb, maxAutoGainDb } = config;
-  const stoppedAtLimit =
-    (autoBalanceGainDb >= maxAutoGainDb && neededGainDb > maxAutoGainDb)
-    || (autoBalanceGainDb <= minAutoGainDb && neededGainDb < minAutoGainDb);
-  const baseGainDb = stoppedAtLimit ? neededGainDb : autoBalanceGainDb;
-  return clampDb(baseGainDb - levelShiftDb, minAutoGainDb, maxAutoGainDb);
+  const lowestGainDb = Math.min(autoBalanceGainDb, neededGainDb - levelShiftDb);
+  return clampDb(
+    Math.max(autoBalanceGainDb - levelShiftDb, lowestGainDb),
+    config.minAutoGainDb,
+    config.maxAutoGainDb,
+  );
 };
 
 // 覚えた自動補正 (levelsBeforeRise) に compensateLevelShift を適用した状態を返す。

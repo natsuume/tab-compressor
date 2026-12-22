@@ -1131,15 +1131,14 @@ describe('compensateLevelShift', () => {
     expect(compensateLevelShift(-20, 10, -20)).toBe(MIXER_CONFIG.minAutoGainDb);
   });
 
-  it('範囲の端で止まっているときは、必要な補正から動かす', () => {
-    // 必要な補正 +10 dB に対して +6 dB で止まっている
+  it('今の補正が必要な補正より低いときは、変わった後に必要な補正と今の補正の低い方より下げない', () => {
+    // 必要な補正 +10 dB に対して、上限の +6 dB で止まっている
     expect(compensateLevelShift(6, 8, 10)).toBe(2);
     expect(compensateLevelShift(6, 3, 10)).toBe(6);
-    expect(compensateLevelShift(-24, -8, -30)).toBe(-22);
-  });
-
-  it('上げている途中で端に届いていないときは、今の補正から動かす', () => {
-    expect(compensateLevelShift(1, 3, 10)).toBe(-2);
+    // 必要な補正 +4 dB に対して、一時停止中のため 0 dB で止まっている
+    expect(compensateLevelShift(0, 8, 4)).toBe(-4);
+    // 必要な補正 +10 dB に向けて上げている途中
+    expect(compensateLevelShift(1, 3, 10)).toBe(1);
   });
 });
 
