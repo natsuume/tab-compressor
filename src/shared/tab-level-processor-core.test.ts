@@ -673,6 +673,49 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
     );
   });
 
+  it.each([5, 61])('%i 秒の無音の間に、圧縮を強めてから自動 Makeup を ON にしても、再開した 1 秒後には目標の 1 dB 以内で鳴る', (silentSec) => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions());
+    feedCompressed(core, 5, -24, NO_COMPRESSION);
+    feedChannelSeconds(core, silentSec, -100);
+    setCurve(core, MAKEUP_CURVE);
+    feedChannelSeconds(core, 0.1, -100);
+    core.handleCommand({
+      type: 'set-compressor',
+      autoMakeup: true,
+      manualMakeupGainDb: 0,
+      curveShape: MAKEUP_CURVE,
+    });
+    const { lastOutput } = feedCompressed(core, 1, -24, MAKEUP_CURVE);
+    expect(Math.abs(outputLevelDb(lastOutput) - TARGET_LEVEL_DB)).toBeLessThan(1);
+  });
+
+  it('無音の間に圧縮を強めて再開し、補正が上がる途中で元に戻しても、1 秒後には目標の 1 dB 以内に戻る', () => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions());
+    feedCompressed(core, 5, -24, NO_COMPRESSION);
+    feedChannelSeconds(core, 5, -100);
+    setCurve(core, MAKEUP_CURVE);
+    feedCompressed(core, 2, -24, MAKEUP_CURVE);
+    setCurve(core, NO_COMPRESSION);
+    const { lastOutput } = feedCompressed(core, 1, -24, NO_COMPRESSION);
+    expect(Math.abs(outputLevelDb(lastOutput) - TARGET_LEVEL_DB)).toBeLessThan(1);
+  });
+
+  it('再生中に自動 Makeup を ON にしたときは、0 dB から徐々に動かす', () => {
+    const core = new TabChannelCore(
+      SAMPLE_RATE,
+      createChannelOptions({ autoBalance: false, curveShape: MAKEUP_CURVE }),
+    );
+    feedCompressed(core, 5, -24, MAKEUP_CURVE);
+    core.handleCommand({
+      type: 'set-compressor',
+      autoMakeup: true,
+      manualMakeupGainDb: 0,
+      curveShape: MAKEUP_CURVE,
+    });
+    const { lastSnapshot } = feedCompressed(core, 0.2, -24, MAKEUP_CURVE);
+    expect(lastSnapshot?.autoMakeupDb).toBeLessThan(2);
+  });
+
   it('自動追従が OFF でも、カーブを変えた分は自動 Makeup がすぐに補い、出力は入力の音量から 1 dB 以上は離れない', () => {
     const snapshot = resumeWithAutoMakeup(0, -24, NO_COMPRESSION, MAKEUP_CURVE, { autoBalance: false });
     expect(Math.abs((snapshot?.outRmsDb ?? Number.NaN) - (-24))).toBeLessThan(1);

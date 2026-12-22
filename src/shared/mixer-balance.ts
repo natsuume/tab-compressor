@@ -809,6 +809,28 @@ export const compensateLevelShift = (
   return clampDb(baseGainDb - levelShiftDb, config.minAutoGainDb, upperLimitDb);
 };
 
+// 利用者がコンプレッサーの設定を変えて、揃える音量が levelShiftDb だけ変わるときの自動補正を返す。
+// 引数は compensateLevelShift と同じ。違いは、変えた後に必要な補正より下げないことだけで、今の補正より上げもしない。
+// 補正が必要な値へ上がる途中で圧縮を弱めると、同じ大きさだけ下げた値は必要な補正を下回り、上げ直す間小さく
+// 鳴るため。自動 Makeup の揺れに使うと揺れるたびに補正が上がるので、利用者の操作による変化にだけ使う。
+export const compensateSettingChange = (
+  autoBalanceGainDb: number,
+  levelShiftDb: number,
+  neededGainDb: number,
+  upperLimitDb = MIXER_CONFIG.maxAutoGainDb,
+  config: MixerConfig = MIXER_CONFIG,
+): number => {
+  const neededAfterChangeDb = clampDb(
+    neededGainDb - levelShiftDb,
+    config.minAutoGainDb,
+    upperLimitDb,
+  );
+  return Math.max(
+    compensateLevelShift(autoBalanceGainDb, levelShiftDb, neededGainDb, upperLimitDb, config),
+    Math.min(autoBalanceGainDb, neededAfterChangeDb),
+  );
+};
+
 // 音が出ているかに応じた、自動補正の上限 (dB)。stepAutoBalanceGain は、音が出ていないタブの正の補正を 0 dB に戻す。
 export const autoGainUpperLimitDb = (
   state: TabLoudnessState,

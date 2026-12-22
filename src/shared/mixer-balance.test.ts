@@ -7,6 +7,7 @@ import {
   isTabSounding,
   measureBalanceLevelDb,
   MIXER_CONFIG,
+  compensateSettingChange,
   shiftLoudnessForCurveChange,
   stepAutoBalanceGain,
   stepEffectiveOtherWeightSquare,
@@ -1142,6 +1143,23 @@ describe('compensateLevelShift', () => {
 
   it('上げている途中の補正は、揃える音量が揺れて元に戻れば、元の値に戻る', () => {
     expect(compensateLevelShift(compensateLevelShift(1, 3, 10), -3, 7)).toBe(1);
+  });
+});
+
+describe('compensateSettingChange', () => {
+  it('補正が必要な値と同じなら、変化の分だけ反対向きに動かす', () => {
+    expect(compensateSettingChange(-4, 5, -4)).toBe(-9);
+    expect(compensateSettingChange(-4, -5, -4)).toBe(1);
+  });
+
+  it('必要な補正へ上がる途中なら、変えた後に必要な補正より下げず、今の補正より上げもしない', () => {
+    expect(compensateSettingChange(1, 10, 6)).toBe(-4);
+    expect(compensateSettingChange(1, 3, 6)).toBe(1);
+  });
+
+  it('下限と上限を超えない', () => {
+    expect(compensateSettingChange(0, -5, 5, 0)).toBe(0);
+    expect(compensateSettingChange(-20, 10, -20)).toBe(MIXER_CONFIG.minAutoGainDb);
   });
 });
 
