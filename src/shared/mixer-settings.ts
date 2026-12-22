@@ -1,10 +1,10 @@
 import { clampDb } from './level-math';
 
 // 全タブ共通のミキサー設定。chrome.storage.local に保存し、ブラウザ再起動後も保持する。
-// autoBalance=true のとき、コンプレッサー ON の各タブの音量を、目標の音量 (targetLevelDb) に
-// 自動で寄せる。false のときは各タブの手動オフセットだけを掛ける。
-// resetOnPageChange=true のとき、コンプレッサー ON のタブが別ページへ移動したら (再読み込みは除く)、
-// そのタブの手動オフセットを 0 dB に戻し、自動補正の音量の計測を始め直す。
+// autoBalance=true (既定) のとき、ON の各タブの、コンプレッサーを通した後の音量を、目標の音量
+// (targetLevelDb) に自動で寄せる。false のときは各タブの比率だけを掛ける。
+// resetOnPageChange=true のとき、ON のタブが別ページへ移動したら (再読み込みは除く)、
+// そのタブの比率を中央 (50%) に戻し、自動補正の音量の計測を始め直す。
 export type MixerSettings = {
   autoBalance: boolean;
   resetOnPageChange: boolean;
@@ -24,7 +24,7 @@ export const MIXER_SETTINGS_STORAGE_KEY = 'mixer_settings';
 export const MIXER_TARGET_LEVEL_RANGE = { min: -40, max: -10, step: 1, unit: 'dB' } as const;
 
 export const DEFAULT_MIXER_SETTINGS: MixerSettings = {
-  autoBalance: false,
+  autoBalance: true,
   resetOnPageChange: false,
   targetLevelDb: -24,
   updatedAt: 0,

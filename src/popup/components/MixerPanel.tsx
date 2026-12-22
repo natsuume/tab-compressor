@@ -8,9 +8,9 @@ import { useDraftValue } from '../hooks/useDraftValue';
 import type { MixerTab, MixerTabsStatus } from '../hooks/useMixerTabs';
 import type { TabMeterValues } from '../hooks/useTabMeters';
 import { arrangeMixerTabs } from '../mixer-tab-order';
-import { MixerSettingToggle } from './MixerSettingToggle';
 import { MixerTabRow } from './MixerTabRow';
 import { ParameterSlider } from './ParameterSlider';
+import { SettingToggle } from './SettingToggle';
 
 type MixerPanelProps = {
   status: MixerTabsStatus;
@@ -80,7 +80,7 @@ const MixerTabList = ({
   );
 };
 
-// ON のタブをマスター音量範囲内で配分・比率調整するミキサー。
+// ON の各タブの、コンプレッサーを通した後の音量を揃え、比率で配分するミキサー。
 // 先頭に全タブ共通の設定 (自動追従・目標の音量・別ページへの移動でのリセット)、その下にタブごとの行を並べる。
 // 行は popup を開いているタブを先頭にし、その下を最後に音が出た時刻が新しい順に並べる。
 // 設定の読み込みが終わるまでは、どの設定の変更も受け付けない。
@@ -104,12 +104,12 @@ export const MixerPanel = ({
 
   return (
     <div className="mixer-panel">
-      <MixerSettingToggle
+      <SettingToggle
         checked={settings.autoBalance}
         disabled={settingsDisabled}
         disabledReasonId={disabledReasonId}
         label="音量バランスを自動で揃える"
-        description="各タブの音量を目標の音量に寄せた上で、中央 (50%) を基準にした他タブとの比率でマスター範囲内に配分します。小さい音は過度に増幅しない範囲で持ち上げ、大きい音は素早く抑えます"
+        description="各タブのコンプレッサーを通した後の音量を目標の音量に寄せた上で、中央 (50%) を基準にした他タブとの比率で配分します。小さい音は過度に増幅しない範囲で持ち上げ、大きい音は素早く抑えます"
         onChange={(autoBalance) => onSettingsChange({ autoBalance })}
       />
       <ParameterSlider
@@ -122,13 +122,13 @@ export const MixerPanel = ({
         precision={0}
         disabled={settingsDisabled}
         disabledReasonId={disabledReasonId}
-        description="マスターのプリセット・パラメーターを通す前の基準音量です。全体の最終音量は、この目標の音量とマスターの設定で決まります"
+        description="コンプレッサーを通した後の各タブの音量を、この値に揃えます。Makeup スライダーの値は、揃えた後の音量に加算されます"
         onChange={(targetLevelDb) => {
           targetLevel.setDraft(targetLevelDb);
           onSettingsChange({ targetLevelDb });
         }}
       />
-      <MixerSettingToggle
+      <SettingToggle
         checked={settings.resetOnPageChange}
         disabled={settingsDisabled}
         disabledReasonId={disabledReasonId}

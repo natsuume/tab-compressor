@@ -16,6 +16,10 @@ import { DEFAULT_COMMON_COMPRESSOR_SETTINGS, loadCommonCompressorSettings } from
 import { DEFAULT_MIXER_SETTINGS, loadMixerSettings } from '@/shared/mixer-settings';
 import { isPageChange } from '@/shared/page-change';
 import {
+  loadTabCompressorOverride,
+  tabCompressorOverrideStorageKey,
+} from '@/shared/tab-compressor-override';
+import {
   DEFAULT_MIXER_RATIO_PERCENT,
   loadMixerRatioPercent,
   loadTabPageUrl,
@@ -180,14 +184,20 @@ const valueOrDefault = <T>(result: PromiseSettledResult<T>, fallback: T, label: 
 // 設定ごとに読み込みの失敗を既定値に置き換える。1 つの読み込みの失敗で、読めたほかの設定
 // (保存した比率 0% など) まで既定値に戻さないため。
 const loadStreamInitSettings = async (tabId: number) => {
-  const [ratioPercent, master, mixerSettings] = await Promise.allSettled([
+  const [ratioPercent, commonSettings, compressorOverride, mixerSettings] = await Promise.allSettled([
     loadMixerRatioPercent(tabId),
     loadCommonCompressorSettings(),
+    loadTabCompressorOverride(tabId),
     loadMixerSettings(),
   ]);
   return {
     ratioPercent: valueOrDefault(ratioPercent, DEFAULT_MIXER_RATIO_PERCENT, 'mixer ratio'),
-    master: valueOrDefault(master, DEFAULT_COMMON_COMPRESSOR_SETTINGS, 'master settings'),
+    commonSettings: valueOrDefault(
+      commonSettings,
+      DEFAULT_COMMON_COMPRESSOR_SETTINGS,
+      'common compressor settings',
+    ),
+    compressorOverride: valueOrDefault(compressorOverride, null, 'tab compressor override'),
     mixerSettings: valueOrDefault(mixerSettings, DEFAULT_MIXER_SETTINGS, 'mixer settings'),
   };
 };
@@ -226,7 +236,7 @@ const recordTabPageUrl = async (tabId: number, url: string | null): Promise<void
   }
 };
 
-// 既存グラフが生きているか確かめ、無ければタブキャプチャからマスターバスへ接続する。
+// 既存グラフが生きているか確かめ、無ければタブキャプチャから音声グラフを作る。
 const attachTabGraph = async (tabId: number): Promise<void> => {
   if (await isMonitoredTab(tabId)) {
     try {
@@ -239,14 +249,12 @@ const attachTabGraph = async (tabId: number): Promise<void> => {
   }
   const streamId = await getTabMediaStreamId(tabId);
   await ensureOffscreenAndSync();
-  const { ratioPercent, master, mixerSettings } = await loadStreamInitSettings(tabId);
+  const initSettings = await loadStreamInitSettings(tabId);
   await sendToOffscreen({
     type: 'SET_STREAM',
     tabId,
     streamId,
-    ratioPercent,
-    master,
-    mixerSettings,
+    ...initSettings,
   });
   await addMonitoredTab(tabId);
 };
@@ -461,6 +469,16 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
             await withBadgeRefresh(raw.tabId, () => turnOffTabAndReleaseCapture(raw.tabId));
             return { ok: true };
           }
+          case 'UPDATE_TAB_COMPRESSOR_OVERRIDE': {
+            if (await isMonitoredTab(raw.tabId)) {
+              await sendOrCleanupOnMissingGraph(raw.tabId, {
+                type: 'SET_TAB_COMPRESSOR_OVERRIDE',
+                tabId: raw.tabId,
+                compressorOverride: await loadTabCompressorOverride(raw.tabId),
+              });
+            }
+            return { ok: true };
+          }
           case 'UPDATE_MIXER_RATIO': {
             if (await isMonitoredTab(raw.tabId)) {
               await sendOrCleanupOnMissingGraph(raw.tabId, {
@@ -634,6 +652,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
       mixerRatioStorageKey(tabId),
       mixerTitleStorageKey(tabId),
       mixerPageUrlStorageKey(tabId),
+      tabCompressorOverrideStorageKey(tabId),
     ]);
     await clearTabAutoOff(tabId);
   });

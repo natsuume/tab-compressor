@@ -26,13 +26,12 @@ describe('updateExponentialAverage', () => {
 
 describe('stepAutoMakeup', () => {
   // 入力 0.01 (-20 dB)、compressor 出力 0.0025 (約 -26.02 dB) を 0.1 秒間隔で計測した 1 ブロック。
-  // 静的補正 0 なら残差は約 +6.02 dB になる。
+  // 残差は約 +6.02 dB になる。
   const createMeasurement = (
     overrides: Partial<AutoMakeupMeasurement> = {},
   ): AutoMakeupMeasurement => ({
     inputMeanSquare: 0.01,
     compressedMeanSquare: 0.0025,
-    staticCompensationDb: 0,
     dtSec: 0.1,
     ...overrides,
   });
@@ -53,15 +52,6 @@ describe('stepAutoMakeup', () => {
   it('同じ計測値が続くと、compressor で下がった分 (約 6.02 dB) に収束する', () => {
     const next = runSteps(INITIAL_AUTO_MAKEUP_STATE, createMeasurement(), 1000);
     expect(next.gainDb).toBeCloseTo(6.02, 1);
-  });
-
-  it('makeupGain に掛かっている静的補正 (-2 dB) の分も補った値 (約 8.02 dB) に収束する', () => {
-    const next = runSteps(
-      INITIAL_AUTO_MAKEUP_STATE,
-      createMeasurement({ staticCompensationDb: -2 }),
-      1000,
-    );
-    expect(next.gainDb).toBeCloseTo(8.02, 1);
   });
 
   it('時定数と同じ経過秒の 1 ブロックでは、残差 (約 6.02 dB) の約 63.2% だけ進む', () => {
@@ -105,7 +95,7 @@ describe('stepAutoMakeup', () => {
     );
     expect(saturated.gainDb).toBe(AUTO_MAKEUP_CONFIG.maxGainDb);
 
-    // 入力と compressor 出力が等しく静的補正 0 なので、残差は 0 dB
+    // 入力と compressor 出力が等しいので、残差は 0 dB
     const next = stepAutoMakeup(saturated, createMeasurement({ compressedMeanSquare: 0.01 }));
     expect(next.gainDb).toBeLessThan(AUTO_MAKEUP_CONFIG.maxGainDb);
   });

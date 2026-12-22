@@ -1,12 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { dbToLinear, linearToDb, meanSquareToDb } from './level-math';
 import {
-  MasterLevelCore,
   measureMultiChannelStats,
   MixerChannelGroup,
   TabChannelCore,
-  type MasterLevelProcessorOptions,
-  type MasterLevelWorkletSnapshot,
   type TabChannelProcessorOptions,
   type TabChannelWorkletSnapshot,
 } from './tab-level-processor-core';
@@ -23,14 +20,6 @@ const createChannelOptions = (
   targetLevelDb: -24,
   autoMakeup: false,
   manualMakeupGainDb: 0,
-  ...overrides,
-});
-
-const createMasterOptions = (
-  overrides: Partial<MasterLevelProcessorOptions> = {},
-): MasterLevelProcessorOptions => ({
-  autoMakeup: false,
-  staticCompensationDb: 0,
   ...overrides,
 });
 
@@ -238,10 +227,10 @@ describe('TabChannelCore & MixerChannelGroup', () => {
     const msB = measureMultiChannelStats(lastOutB).meanSquare;
     // 100% (重み 2.0) と既定の中央 50% (重み 1.0) の振幅比 2:1 (パワー比 4:1 = 約 6.02 dB 差) が保たれる
     expect(meanSquareToDb(msA) - meanSquareToDb(msB)).toBeCloseTo(linearToDb(2), 1);
-    // 無相関な 2 タブの合計パワー (msA + msB) がマスター手前の目標音量 (-24 dBFS) に一致する
+    // 無相関な 2 タブの合計パワー (msA + msB) が合算の目標音量 (-24 dBFS) に一致する
     expect(meanSquareToDb(msA + msB)).toBeCloseTo(-24, 1);
 
-    // tabB を破棄すると、残った tabA は単一タブとしてマスター天井 (-24 dBFS) まで滑らかに戻る
+    // tabB を破棄すると、残った tabA は単一タブとして目標の音量 (-24 dBFS) まで滑らかに戻る
     tabB.handleCommand({ type: 'dispose' });
     const { lastOutput: soloOutA } = feedChannelSeconds(tabA, 3, -20);
     expect(meanSquareToDb(measureMultiChannelStats(soloOutA).meanSquare)).toBeCloseTo(-24, 1);
@@ -465,56 +454,5 @@ describe('TabChannelCore: タブごとのコンプレッサーを通した後の
     expect(latest?.inPeakDb).toBeCloseTo(-30, 1);
     expect(latest?.outRmsDb).toBeCloseTo(-36, 1);
     expect(latest?.outPeakDb).toBeCloseTo(-36, 1);
-  });
-});
-
-describe('MasterLevelCore', () => {
-  it('約 30 Hz ごとにマスタースナップショットを返し、1 サンプルだけの瞬間ピークも取りこぼさない', () => {
-    const master = new MasterLevelCore(SAMPLE_RATE, createMasterOptions({ autoMakeup: false }));
-    const snapshots: MasterLevelWorkletSnapshot[] = [];
-    const baseAmp = dbToLinear(-30);
-    const spikeAmp = dbToLinear(-6);
-
-    const totalQuanta = Math.round(SAMPLE_RATE / QUANTUM);
-    for (let q = 0; q < totalQuanta; q += 1) {
-      const pre = makeConstantStereo(baseAmp);
-      if (q === 2 && pre[0] !== undefined) {
-        pre[0][10] = -spikeAmp;
-      }
-      const snap = master.processQuantum(makeConstantStereo(baseAmp), pre, makeOutputStereo());
-      if (snap !== null) snapshots.push(snap);
-    }
-
-    expect(snapshots.length).toBe(30);
-    expect(snapshots[0]?.inPeakDb).toBeCloseTo(-6, 3);
-    expect(snapshots[1]?.inPeakDb).toBeCloseTo(-30, 3);
-    expect(snapshots[0]?.autoMakeupDb).toBeNull();
-  });
-
-  it('マスターの自動 Makeup が ON のとき、compressor の 6 ms 先読み遅延があっても入出力一致ゲインへ収束する', () => {
-    const master = new MasterLevelCore(SAMPLE_RATE, createMasterOptions({ autoMakeup: true }));
-    const preDelayBlocks = Math.round((0.006 * SAMPLE_RATE) / QUANTUM);
-    const inAmp = dbToLinear(-18);
-    const compAmp = dbToLinear(-24); // compressor で 6 dB 下がった信号
-
-    let latest: MasterLevelWorkletSnapshot | null = null;
-    let lastOutput = makeOutputStereo();
-    const totalQuanta = Math.round((10 * SAMPLE_RATE) / QUANTUM);
-    for (let q = 0; q < totalQuanta; q += 1) {
-      const delayedCompAmp = q < preDelayBlocks ? 0 : compAmp;
-      const out = makeOutputStereo();
-      const snap = master.processQuantum(
-        makeConstantStereo(delayedCompAmp),
-        makeConstantStereo(inAmp),
-        out,
-      );
-      if (snap !== null) latest = snap;
-      lastOutput = out;
-    }
-
-    expect(latest?.autoMakeupDb).not.toBeNull();
-    expect(latest?.autoMakeupDb ?? Number.NaN).toBeCloseTo(6, 1);
-    const outDb = meanSquareToDb(measureMultiChannelStats(lastOutput).meanSquare);
-    expect(outDb).toBeCloseTo(-18, 1);
   });
 });

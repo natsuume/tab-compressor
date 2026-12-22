@@ -1,11 +1,7 @@
 import {
-  MASTER_LEVEL_PROCESSOR_NAME,
-  MasterLevelCore,
   MixerChannelGroup,
   TAB_CHANNEL_PROCESSOR_NAME,
   TabChannelCore,
-  type MasterLevelProcessorOptions,
-  type MasterLevelWorkletCommand,
   type TabChannelProcessorOptions,
   type TabChannelWorkletCommand,
 } from '@/shared/tab-level-processor-core';
@@ -56,39 +52,7 @@ class TabChannelWorkletProcessor extends AudioWorkletProcessor {
     if (this.core.isDisposed()) {
       return false;
     }
-    const snapshot = this.core.processQuantum(
-      inputs[0] ?? [],
-      inputs[0] ?? [],
-      outputs[0] ?? [],
-    );
-    if (snapshot !== null) {
-      this.port.postMessage(snapshot);
-    }
-    return true;
-  }
-}
-
-const DEFAULT_MASTER_OPTIONS: MasterLevelProcessorOptions = {
-  autoMakeup: false,
-  staticCompensationDb: 0,
-};
-
-class MasterLevelWorkletProcessor extends AudioWorkletProcessor {
-  private readonly core: MasterLevelCore;
-
-  constructor(options?: AudioWorkletNodeOptions) {
-    super(options);
-    const rawOptions = (options?.processorOptions ?? DEFAULT_MASTER_OPTIONS) as MasterLevelProcessorOptions;
-    this.core = new MasterLevelCore(sampleRate, rawOptions);
-    this.port.onmessage = (event: MessageEvent<MasterLevelWorkletCommand>): void => {
-      this.core.handleCommand(event.data);
-    };
-  }
-
-  override process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
-    if (this.core.isDisposed()) {
-      return false;
-    }
+    // input 0 はコンプレッサーを通した音、input 1 はコンプレッサーを通る前の音 (audio-graph.ts の経路を参照)
     const snapshot = this.core.processQuantum(
       inputs[0] ?? [],
       inputs[1] ?? [],
@@ -102,4 +66,3 @@ class MasterLevelWorkletProcessor extends AudioWorkletProcessor {
 }
 
 registerProcessor(TAB_CHANNEL_PROCESSOR_NAME, TabChannelWorkletProcessor);
-registerProcessor(MASTER_LEVEL_PROCESSOR_NAME, MasterLevelWorkletProcessor);

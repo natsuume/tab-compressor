@@ -1,20 +1,26 @@
 import { useCallback } from 'react';
 import type { AutoEnableSettings } from '@/shared/auto-enable-settings';
+import type { CompressorSettings } from '@/shared/common-compressor-settings';
 import type { CompressorParams } from '@/shared/compressor-params';
 import type { MixerSettingsInput } from '@/shared/mixer-settings';
 import { findPreset, type PresetId } from '@/shared/presets';
+import {
+  resolveCompressorSettings,
+  switchTabCompressorOverride,
+} from '@/shared/tab-compressor-override';
 import type { UserPreset, UserPresetId } from '@/shared/user-presets';
 import { useCurrentTabId } from './hooks/useCurrentTabId';
 import { useCommonCompressorSettings } from './hooks/useCommonCompressorSettings';
+import { useTabCompressorOverride } from './hooks/useTabCompressorOverride';
 import { useTabState } from './hooks/useTabState';
-import { useMeterStream } from './hooks/useMeterStream';
 import { useMonitorTab } from './hooks/useMonitorTab';
 import { useUserPresets } from './hooks/useUserPresets';
 import { useAutoEnableSettings } from './hooks/useAutoEnableSettings';
 import { useMixerSettings } from './hooks/useMixerSettings';
 import { useMixerTabs } from './hooks/useMixerTabs';
-import { useTabMeters } from './hooks/useTabMeters';
+import { IDLE_TAB_METER, useTabMeters } from './hooks/useTabMeters';
 import { PowerToggle } from './components/PowerToggle';
+import { CompressorScopeToggle } from './components/CompressorScopeToggle';
 import { PresetSelector } from './components/PresetSelector';
 import { ParameterPanel } from './components/ParameterPanel';
 import { LevelMeters } from './components/LevelMeters';
@@ -27,10 +33,14 @@ export const App = () => {
   const { state, isReady, enable, disable, applyAutoEnable } = useTabState(tabId);
   const {
     settings: commonSettings,
-    isReady: isMasterReady,
+    isReady: isCommonSettingsReady,
     update: updateCommonCompressorSettings,
   } = useCommonCompressorSettings();
-  const meters = useMeterStream();
+  const {
+    override: tabOverride,
+    isReady: isTabOverrideReady,
+    save: saveTabOverride,
+  } = useTabCompressorOverride(tabId);
   const userPresets = useUserPresets();
   const {
     settings: autoEnableSettings,
@@ -47,6 +57,11 @@ export const App = () => {
   const { meters: tabMeters, isReady: isTabMetersReady } = useTabMeters();
   useMonitorTab(tabId);
 
+  // このタブのコンプレッサーに使っている設定。Presets・Parameters・Monitor はこの設定を表示し、編集する。
+  const usesTabOverride = tabOverride?.enabled === true;
+  const activeSettings = resolveCompressorSettings(commonSettings, tabOverride);
+  const currentTabMeter = (tabId === null ? undefined : tabMeters.get(tabId)) ?? IDLE_TAB_METER;
+
   const handleToggle = useCallback(() => {
     if (state.enabled) {
       void disable();
@@ -55,27 +70,45 @@ export const App = () => {
     }
   }, [state.enabled, enable, disable]);
 
+  const updateActiveSettings = useCallback(
+    async (next: CompressorSettings) => {
+      if (usesTabOverride) {
+        await saveTabOverride({ enabled: true, ...next });
+      } else {
+        await updateCommonCompressorSettings(next);
+      }
+    },
+    [usesTabOverride, saveTabOverride, updateCommonCompressorSettings],
+  );
+
+  const handleCompressorScopeChange = useCallback(
+    (enabled: boolean) => {
+      void saveTabOverride(switchTabCompressorOverride(tabOverride, enabled, commonSettings));
+    },
+    [commonSettings, saveTabOverride, tabOverride],
+  );
+
   const handleParamsChange = useCallback(
     (params: CompressorParams) => {
-      void updateCommonCompressorSettings({ presetId: 'custom', params });
+      void updateActiveSettings({ presetId: 'custom', params });
     },
-    [updateCommonCompressorSettings],
+    [updateActiveSettings],
   );
 
   const handleBuiltinPresetSelect = useCallback(
     (id: PresetId) => {
       const preset = findPreset(id);
       if (preset === undefined) return;
-      void updateCommonCompressorSettings({ presetId: id, params: preset.params });
+      void updateActiveSettings({ presetId: id, params: preset.params });
     },
-    [updateCommonCompressorSettings],
+    [updateActiveSettings],
   );
 
   const handleUserPresetSelect = useCallback(
     (preset: UserPreset) => {
-      void updateCommonCompressorSettings({ presetId: preset.id, params: preset.params });
+      void updateActiveSettings({ presetId: preset.id, params: preset.params });
     },
-    [updateCommonCompressorSettings],
+    [updateActiveSettings],
   );
 
   const handleSaveCurrent = useCallback(() => {
@@ -84,11 +117,13 @@ export const App = () => {
     const name = input.trim();
     if (name.length === 0) return;
 
-    void userPresets.add(name, commonSettings.params).then((preset) => {
-      void updateCommonCompressorSettings({ presetId: preset.id, params: preset.params });
+    void userPresets.add(name, activeSettings.params).then((preset) => {
+      void updateActiveSettings({ presetId: preset.id, params: preset.params });
     });
-  }, [commonSettings.params, updateCommonCompressorSettings, userPresets]);
+  }, [activeSettings.params, updateActiveSettings, userPresets]);
 
+  // 削除したプリセットを選んでいた設定は、パラメーターを変えずに custom にする。
+  // ほかのタブの上書きは変えない (存在しないプリセットの ID が残っても、選択中の表示が無いだけになる)。
   const handleUserPresetRemove = useCallback(
     (id: UserPresetId) => {
       if (!window.confirm('このプリセットを削除しますか？')) return;
@@ -96,9 +131,12 @@ export const App = () => {
         if (commonSettings.presetId === id) {
           void updateCommonCompressorSettings({ presetId: 'custom' });
         }
+        if (tabOverride?.presetId === id) {
+          void saveTabOverride({ ...tabOverride, presetId: 'custom' });
+        }
       });
     },
-    [commonSettings.presetId, updateCommonCompressorSettings, userPresets],
+    [commonSettings.presetId, saveTabOverride, tabOverride, updateCommonCompressorSettings, userPresets],
   );
 
   // 設定を ON にしたときは、いま popup を開いているタブにもその場で適用する
@@ -128,7 +166,8 @@ export const App = () => {
     [setMixerRatio],
   );
 
-  const masterControlsDisabled = !isMasterReady;
+  const compressorControlsDisabled =
+    !isCommonSettingsReady || (tabId !== null && !isTabOverrideReady);
 
   return (
     <div className="app">
@@ -145,10 +184,15 @@ export const App = () => {
 
       <section className="section">
         <span className="section__heading">Presets</span>
+        <CompressorScopeToggle
+          usesTabOverride={usesTabOverride}
+          disabled={compressorControlsDisabled || tabId === null}
+          onChange={handleCompressorScopeChange}
+        />
         <PresetSelector
           userPresets={userPresets.presets}
-          activeId={commonSettings.presetId}
-          disabled={masterControlsDisabled}
+          activeId={activeSettings.presetId}
+          disabled={compressorControlsDisabled}
           onSelectBuiltin={handleBuiltinPresetSelect}
           onSelectUser={handleUserPresetSelect}
           onRemoveUser={handleUserPresetRemove}
@@ -165,16 +209,16 @@ export const App = () => {
       <div className="app__body">
         <section className="section">
           <span className="section__heading">Monitor</span>
-          <CompressorCurveChart params={commonSettings.params} inputDb={meters.inRmsDb} />
-          <LevelMeters values={meters} />
+          <CompressorCurveChart params={activeSettings.params} inputDb={currentTabMeter.inRmsDb} />
+          <LevelMeters values={currentTabMeter} />
         </section>
 
         <section className="section">
           <span className="section__heading">Parameters</span>
           <ParameterPanel
-            params={commonSettings.params}
-            disabled={masterControlsDisabled}
-            autoMakeupDb={meters.autoMakeupDb}
+            params={activeSettings.params}
+            disabled={compressorControlsDisabled}
+            autoMakeupDb={currentTabMeter.autoMakeupDb}
             onChange={handleParamsChange}
           />
         </section>

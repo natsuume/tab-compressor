@@ -324,7 +324,20 @@ h3 {
   cursor: not-allowed;
 }
 
-/* Presets セクション内で、上のマスタープリセットチップ列と区切り線で分ける。 */
+/* 設定の適用範囲の切り替えと、編集中の対象の表示を左右に並べる。 */
+.compressor-scope {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.compressor-scope__target {
+  font-size: 12px;
+  color: var(--color-text-mute);
+}
+
+/* Presets セクション内で、上のプリセットのチップ列と区切り線で分ける。 */
 .auto-enable-panel {
   display: flex;
   align-items: center;
@@ -400,7 +413,7 @@ h3 {
   gap: 8px;
 }
 
-.mixer-panel__toggle {
+.setting-toggle {
   align-self: flex-start;
   display: flex;
   align-items: center;
@@ -409,16 +422,16 @@ h3 {
   cursor: pointer;
 }
 
-.mixer-panel__toggle[data-disabled='true'] {
+.setting-toggle[data-disabled='true'] {
   opacity: 0.5;
 }
 
-.mixer-panel__toggle input {
+.setting-toggle input {
   margin: 0;
   accent-color: var(--color-accent);
 }
 
-.mixer-panel__toggle input[aria-disabled='true'] {
+.setting-toggle input[aria-disabled='true'] {
   cursor: not-allowed;
 }
 

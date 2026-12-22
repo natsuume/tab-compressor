@@ -17,7 +17,7 @@ export type UseCommonCompressorSettingsResult = {
   update: (patch: Partial<CompressorSettings>) => Promise<void>;
 };
 
-// chrome.storage.local の全タブ共通マスター設定を読み込み、変更を購読・保存する。
+// chrome.storage.local の全タブ共通のコンプレッサー設定を読み込み、変更を購読・保存する。
 export const useCommonCompressorSettings = (): UseCommonCompressorSettingsResult => {
   const [settings, setSettings] = useState<CommonCompressorSettings>(DEFAULT_COMMON_COMPRESSOR_SETTINGS);
   const [isReady, setIsReady] = useState(false);

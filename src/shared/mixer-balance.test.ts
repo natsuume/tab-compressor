@@ -1109,33 +1109,29 @@ describe('自動補正の追従 (音量の計測と組み合わせた試算)', (
 });
 
 describe('estimateBalanceLevelDb', () => {
-  it('compressor 出力の音量に、静的補正と自動 Makeup を足す (手動 Makeup は含めない)', () => {
-    // -20 + (-3) + 2 = -21
+  it('静的補正後の compressor 出力の音量に、自動 Makeup を足す (手動 Makeup は含めない)', () => {
+    // -20 + 2 = -18
     expect(
       estimateBalanceLevelDb({
         compressedMeanSquare: 0.01,
-        staticCompensationDb: -3,
         autoMakeupDb: 2,
       }),
-    ).toBeCloseTo(-21);
+    ).toBeCloseTo(-18);
   });
 
   it('自動 Makeup が動作していない (null) なら 0 dB として扱う', () => {
-    // -20 + (-3) = -23
     expect(
       estimateBalanceLevelDb({
         compressedMeanSquare: 0.01,
-        staticCompensationDb: -3,
         autoMakeupDb: null,
       }),
-    ).toBeCloseTo(-23);
+    ).toBeCloseTo(-20);
   });
 
   it('compressor 出力の平均二乗が 0 なら、計測できないものとして null を返す', () => {
     expect(
       estimateBalanceLevelDb({
         compressedMeanSquare: 0,
-        staticCompensationDb: -3,
         autoMakeupDb: null,
       }),
     ).toBeNull();
@@ -1371,7 +1367,7 @@ describe('音源が静かになった後の大きな音と自動補正 (stepTabL
 });
 
 describe('computeMultiTabAllocationTargetDb / stepEffectiveOtherWeightSquare / computeChannelLinearGain', () => {
-  it('単一タブ再生では既定の中央 (50%) でマスター天井 (1.0) になり、25% に下げれば 0.5 に減衰し、100% に上げてもマスター天井 (1.0) を超えない', () => {
+  it('単一タブ再生では既定の中央 (50%) で上限 (1.0) になり、25% に下げれば 0.5 に減衰し、100% に上げても上限 (1.0) を超えない', () => {
     expect(computeMultiTabAllocationTargetDb(1, 0)).toBe(0);
     expect(computeMultiTabAllocationTargetDb(0.5, 0)).toBe(0);
     expect(computeMultiTabAllocationTargetDb(2, 0)).toBe(0);
@@ -1382,6 +1378,7 @@ describe('computeMultiTabAllocationTargetDb / stepEffectiveOtherWeightSquare / c
         autoBalance: true,
         autoBalanceGainDb: 0,
         allocationGainDb: 0,
+        makeupGainDb: 0,
       }),
     ).toBeCloseTo(1, 6);
     expect(
@@ -1390,6 +1387,7 @@ describe('computeMultiTabAllocationTargetDb / stepEffectiveOtherWeightSquare / c
         autoBalance: true,
         autoBalanceGainDb: 0,
         allocationGainDb: 0,
+        makeupGainDb: 0,
       }),
     ).toBeCloseTo(0.5, 6);
     expect(
@@ -1398,11 +1396,12 @@ describe('computeMultiTabAllocationTargetDb / stepEffectiveOtherWeightSquare / c
         autoBalance: true,
         autoBalanceGainDb: 0,
         allocationGainDb: 0,
+        makeupGainDb: 0,
       }),
     ).toBeCloseTo(1, 6);
   });
 
-  it('2 タブが既定の中央 (50% 同士) で同時再生するときは各タブに -3.01 dB を配分し、合計パワーを 1.0 (マスター天井) に収める', () => {
+  it('2 タブが既定の中央 (50% 同士) で同時再生するときは各タブに -3.01 dB を配分し、合計パワーを 1.0 (上限) に収める', () => {
     const allocDb = computeMultiTabAllocationTargetDb(1, 1);
     expect(allocDb).toBeCloseTo(-10 * Math.log10(2), 6);
     const gain = computeChannelLinearGain({
@@ -1410,6 +1409,7 @@ describe('computeMultiTabAllocationTargetDb / stepEffectiveOtherWeightSquare / c
       autoBalance: true,
       autoBalanceGainDb: 0,
       allocationGainDb: allocDb,
+      makeupGainDb: 0,
     });
     expect(gain * gain + gain * gain).toBeCloseTo(1, 6);
   });
@@ -1424,12 +1424,14 @@ describe('computeMultiTabAllocationTargetDb / stepEffectiveOtherWeightSquare / c
       autoBalance: true,
       autoBalanceGainDb: 0,
       allocationGainDb: allocRaised,
+      makeupGainDb: 0,
     });
     const gDefault = computeChannelLinearGain({
       ratioPercent: 50,
       autoBalance: true,
       autoBalanceGainDb: 0,
       allocationGainDb: allocDefault,
+      makeupGainDb: 0,
     });
 
     // 50% 同士のとき (1/sqrt(2) ≈ 0.707) より gRaised (2/sqrt(5) ≈ 0.894) が大きくなり、他タブを下げる操作が不要
@@ -1446,6 +1448,7 @@ describe('computeMultiTabAllocationTargetDb / stepEffectiveOtherWeightSquare / c
         autoBalance: true,
         autoBalanceGainDb: 6,
         allocationGainDb: 0,
+        makeupGainDb: 0,
       }),
     ).toBe(0);
     expect(
@@ -1454,6 +1457,7 @@ describe('computeMultiTabAllocationTargetDb / stepEffectiveOtherWeightSquare / c
         autoBalance: false,
         autoBalanceGainDb: 6,
         allocationGainDb: 0,
+        makeupGainDb: 0,
       }),
     ).toBe(0);
   });
@@ -1466,12 +1470,14 @@ describe('computeMultiTabAllocationTargetDb / stepEffectiveOtherWeightSquare / c
       autoBalance: false,
       autoBalanceGainDb: -8,
       allocationGainDb: allocRaised,
+      makeupGainDb: 0,
     });
     const g2 = computeChannelLinearGain({
       ratioPercent: 50,
       autoBalance: false,
       autoBalanceGainDb: 5,
       allocationGainDb: allocDefault,
+      makeupGainDb: 0,
     });
     expect(g1 / g2).toBeCloseTo(2, 6);
     expect(g1 * g1 + g2 * g2).toBeCloseTo(1, 6);

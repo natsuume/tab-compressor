@@ -1,12 +1,11 @@
 import type { CompressorParams } from './compressor-params';
 import { estimateAutoMakeupCompensationDb } from './compressor-curve';
 
-// ON のタブの経路末尾に常設するセーフティリミッターの設定 (DynamicsCompressorNode に設定する値)。
-// 自動 Makeup やミキサーで持ち上げた信号が 0 dBFS を超えてクリップしないよう、-3 dBFS より上を強く抑える。
-// リミッターに入る信号は最大で compressor 出力 (静的補正後は 0 dBFS 以下) + 手動 Makeup の上限 (+12 dB)
-// + 自動 Makeup の上限 (+12 dB) + ミキサーの自動補正の上限 (+12 dB) + ミキサーのオフセットの上限 (+12 dB)
-// = +48 dBFS。ratio 20 の静的カーブでは threshold -3 なら -3 + 51 / 20 = -0.45 dBFS に収まる
-// (-2 では +0.5 dBFS になり超える)。
+// ON の全タブを合算した後に常設するセーフティリミッターの設定 (DynamicsCompressorNode に設定する値)。
+// 持ち上げた音や複数タブの重なりが 0 dBFS を超えてクリップしないよう、-3 dBFS より上を強く抑える。
+// 1 つのタブからリミッターに入る信号は最大で compressor 出力 (静的補正後は 0 dBFS 以下)
+// + 手動 Makeup の上限 (+12 dB) + 自動 Makeup の上限 (+12 dB) + ミキサーの自動補正の上限 (+6 dB)
+// = +30 dBFS で、ratio 20 の静的カーブでは -3 + 33 / 20 = -1.35 dBFS に収まる。
 export type LimiterSettings = Pick<
   CompressorParams,
   'threshold' | 'knee' | 'ratio' | 'attackMs' | 'releaseMs'

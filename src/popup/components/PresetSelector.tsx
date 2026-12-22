@@ -13,7 +13,7 @@ type PresetSelectorProps = {
 };
 
 // 組み込みプリセット → My Presets → 「現在の設定を保存」ボタンの順にチップを横に並べ、
-// 幅が足りなければ折り返す。disabled (マスター設定の読み込み中) の間は選択と保存を受け付けない。
+// 幅が足りなければ折り返す。disabled (設定の読み込み中) の間は選択と保存を受け付けない。
 export const PresetSelector = ({
   userPresets,
   activeId,

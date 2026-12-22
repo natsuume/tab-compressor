@@ -14,6 +14,7 @@ import { stepRiseHoldSec, stepTabActivity } from './mixer-activity';
 import {
   computeChannelLinearGain,
   computeMultiTabAllocationTargetDb,
+  estimateBalanceLevelDb,
   INITIAL_TAB_LOUDNESS_STATE,
   isTabSounding,
   MIXER_CONFIG,
@@ -25,7 +26,6 @@ import {
 import { DEFAULT_MIXER_RATIO_PERCENT, ratioPercentToWeight } from './tab-mixer';
 
 export const TAB_CHANNEL_PROCESSOR_NAME = 'tab-channel-processor';
-export const MASTER_LEVEL_PROCESSOR_NAME = 'master-level-processor';
 
 // Web Audio の 1 レンダー クォンタムの標準サンプル数。
 const DEFAULT_QUANTUM_FRAMES = 128;
@@ -60,22 +60,6 @@ export type TabChannelWorkletSnapshot = {
   // ミキサーの自動補正と配分の合計 (dB)。自動追従が OFF か比率 0% なら null
   mixerAutoDb: number | null;
   fullSilenceSec: number;
-};
-
-export type MasterLevelProcessorOptions = {
-  autoMakeup: boolean;
-  staticCompensationDb: number;
-};
-
-export type MasterLevelWorkletCommand =
-  | { type: 'update-master-params'; autoMakeup: boolean; staticCompensationDb: number }
-  | { type: 'reset-master' }
-  | { type: 'dispose' };
-
-export type MasterLevelWorkletSnapshot = {
-  inRmsDb: number;
-  inPeakDb: number;
-  autoMakeupDb: number | null;
 };
 
 type ChannelStats = {
@@ -203,7 +187,7 @@ const applyPerSampleGain = (
 
 // 同一 AudioContext (AudioWorkletGlobalScope) 上で動作する全 ON タブの発音状態と比率重みを共有するレジストリ。
 // 各タブのチャンネルストリップは毎クォンタムここを参照し、中央 (50% = 重み 1.0) を基準にした他タブとの相対比率で
-// 複数タブ同時再生時の合成音量がマスターの目標音量を超えないようパワー配分する。
+// 複数タブ同時再生時の合計の音量が目標の音量を超えないようパワー配分する。
 export class MixerChannelGroup {
   private readonly channels = new Map<number, { weight: number; sounding: boolean }>();
 
@@ -226,7 +210,13 @@ export class MixerChannelGroup {
   }
 }
 
-// タブ 1 つ分のチャンネルストリップ (マスターバス合流前の音量計測・自動追従・比率配分)。
+// タブ 1 つ分のチャンネルストリップ。タブごとのコンプレッサーの後ろに置き、圧縮後の音に
+// Makeup (手動 + 自動)・ミキサーの自動補正・比率の配分を掛けて、全タブの合算へ渡す。
+// - 音が出ているか (ゲート・完全な無音・初期音量の確定) は、圧縮前の音量で判定する。圧縮後の音は
+//   Makeup で小さい音も持ち上がるため
+// - 揃える音量は、圧縮後の音量 + 自動 Makeup とする (estimateBalanceLevelDb)
+// - コンプレッサーの先読み遅延の分だけ、圧縮前の窓を遅らせて圧縮後の窓と時間の位置を揃える。揃えないと、
+//   鳴り始めにまだ無音を含む圧縮後の窓で、初期音量を実際より低く確定してしまう
 export class TabChannelCore {
   private readonly sampleRate: number;
   private readonly tabId: number;
@@ -236,12 +226,17 @@ export class TabChannelCore {
   private readonly upSmoothCoeff: number;
   private readonly silentSmoothCoeff: number;
   private readonly snapshotIntervalFrames: number;
-  private readonly energyRing: BlockEnergyRing;
+  private readonly preDelayBlocks: number;
+  private readonly sourceEnergyRing: BlockEnergyRing;
+  private readonly compressedEnergyRing: BlockEnergyRing;
 
   private ratioPercent: number;
   private autoBalance: boolean;
   private targetLevelDb: number;
+  private autoMakeup: boolean;
+  private manualMakeupGainDb: number;
 
+  private autoMakeupState: AutoMakeupState = INITIAL_AUTO_MAKEUP_STATE;
   private loudnessState: TabLoudnessState = INITIAL_TAB_LOUDNESS_STATE;
   private autoBalanceGainDb = 0;
   private effectiveOtherWeightSq = 0;
@@ -255,6 +250,8 @@ export class TabChannelCore {
   private framesSinceSnapshot = 0;
   private outputEnergyAccum = 0;
   private outputFramesAccum = 0;
+  private pendingSourcePeak = 0;
+  private pendingOutputPeak = 0;
   private disposed = false;
 
   constructor(
@@ -273,13 +270,19 @@ export class TabChannelCore {
     this.upSmoothCoeff = computeOnePoleCoeff(sampleRate, LEVELER_UP_APPLY_SMOOTHING_SEC);
     this.silentSmoothCoeff = computeOnePoleCoeff(sampleRate, LEVELER_SILENT_APPLY_SMOOTHING_SEC);
     this.snapshotIntervalFrames = Math.max(1, Math.round(sampleRate / METER_HZ));
-    this.energyRing = new BlockEnergyRing(this.windowBlocks, 0);
+    this.preDelayBlocks = Math.ceil(
+      (COMPRESSOR_PRE_DELAY_SEC * sampleRate) / DEFAULT_QUANTUM_FRAMES,
+    );
+    this.sourceEnergyRing = new BlockEnergyRing(this.windowBlocks, this.preDelayBlocks);
+    this.compressedEnergyRing = new BlockEnergyRing(this.windowBlocks);
 
     this.ratioPercent = options.ratioPercent;
     this.autoBalance = options.autoBalance;
     this.targetLevelDb = options.targetLevelDb;
+    this.autoMakeup = options.autoMakeup;
+    this.manualMakeupGainDb = options.manualMakeupGainDb;
     const initialWeight = ratioPercentToWeight(options.ratioPercent);
-    this.currentLinearGain = Math.min(1, initialWeight);
+    this.currentLinearGain = Math.min(1, initialWeight) * dbToLinear(options.manualMakeupGainDb);
     this.group.updateChannel(this.tabId, initialWeight, false);
   }
 
@@ -309,8 +312,14 @@ export class TabChannelCore {
         }
         break;
       }
-      case 'set-makeup':
+      case 'set-makeup': {
+        if (this.autoMakeup !== command.autoMakeup) {
+          this.autoMakeupState = INITIAL_AUTO_MAKEUP_STATE;
+        }
+        this.autoMakeup = command.autoMakeup;
+        this.manualMakeupGainDb = command.manualMakeupGainDb;
         break;
+      }
       case 'reset-mixer': {
         this.ratioPercent = DEFAULT_MIXER_RATIO_PERCENT;
         this.loudnessState = INITIAL_TAB_LOUDNESS_STATE;
@@ -318,7 +327,8 @@ export class TabChannelCore {
         this.effectiveOtherWeightSq = 0;
         this.allocationGainDb = 0;
         this.windowAboveGateBlocks = 0;
-        this.energyRing.reset();
+        this.sourceEnergyRing.reset();
+        this.compressedEnergyRing.reset();
         this.group.updateChannel(this.tabId, 1, false);
         break;
       }
@@ -334,28 +344,41 @@ export class TabChannelCore {
   // 掛けた音。sourceChannels はコンプレッサーを通る前の音。compressedChannels に Makeup とミキサーのゲインを
   // 掛けて outputChannels に書く。
   processQuantum(
-    _compressedChannels: readonly Float32Array[],
+    compressedChannels: readonly Float32Array[],
     sourceChannels: readonly Float32Array[],
     outputChannels: readonly Float32Array[],
   ): TabChannelWorkletSnapshot | null {
-    const inputChannels = sourceChannels;
     if (this.disposed) return null;
 
-    const frameCount = outputChannels[0]?.length ?? inputChannels[0]?.length ?? 0;
+    const frameCount =
+      outputChannels[0]?.length ?? compressedChannels[0]?.length ?? sourceChannels[0]?.length ?? 0;
     if (frameCount <= 0) return null;
 
     const dtSec = frameCount / this.sampleRate;
-    const inputStats = measureMultiChannelStats(inputChannels);
-    this.energyRing.push(inputStats.meanSquare);
+    const sourceStats = measureMultiChannelStats(sourceChannels);
+    this.pendingSourcePeak = Math.max(this.pendingSourcePeak, sourceStats.peak);
+    this.sourceEnergyRing.push(sourceStats.meanSquare);
+    this.compressedEnergyRing.push(measureMultiChannelStats(compressedChannels).meanSquare);
 
-    const windowMeanSquare = this.energyRing.average(0) ?? 0;
-    const rawWindowDb = meanSquareToDb(windowMeanSquare);
-    if (rawWindowDb >= MIXER_CONFIG.gateDb) {
+    // 圧縮前の窓は先読み遅延の分だけ遅らせる。遅らせた窓にまだ音が無い間は無音として扱う
+    const sourceMeanSquare = this.sourceEnergyRing.average(this.preDelayBlocks) ?? 0;
+    const compressedMeanSquare = this.compressedEnergyRing.average() ?? 0;
+    const sourceDb = meanSquareToDb(sourceMeanSquare);
+    if (this.autoMakeup) {
+      this.autoMakeupState = stepAutoMakeup(this.autoMakeupState, {
+        inputMeanSquare: sourceMeanSquare,
+        compressedMeanSquare,
+        dtSec,
+      });
+    }
+    const autoMakeupDb = this.autoMakeup ? this.autoMakeupState.gainDb : null;
+
+    if (sourceDb >= MIXER_CONFIG.gateDb) {
       this.windowAboveGateBlocks += 1;
     } else {
       this.windowAboveGateBlocks = 0;
     }
-    const activity = stepTabActivity(this.fullSilenceSec, rawWindowDb, dtSec);
+    const activity = stepTabActivity(this.fullSilenceSec, sourceDb, dtSec);
     this.fullSilenceSec = activity.fullSilenceSec;
     if (activity.becameInactive) {
       this.loudnessState = INITIAL_TAB_LOUDNESS_STATE;
@@ -368,10 +391,12 @@ export class TabChannelCore {
     // 挟み続ける断続的な音でも確定できる。
     const onsetReady =
       this.loudnessState.loudnessDb !== null || this.windowAboveGateBlocks >= this.windowBlocks;
-    const measuredDb = onsetReady && windowMeanSquare > 0 ? rawWindowDb : null;
+    const balanceLevelDb = onsetReady
+      ? estimateBalanceLevelDb({ compressedMeanSquare, autoMakeupDb })
+      : null;
     this.loudnessState = stepTabLoudness(this.loudnessState, {
-      inputDb: measuredDb ?? DB_FLOOR,
-      balanceLevelDb: measuredDb,
+      inputDb: onsetReady ? sourceDb : DB_FLOOR,
+      balanceLevelDb,
       dtSec,
       silenceDtSec: dtSec,
       autoBalanceGainDb: this.autoBalanceGainDb,
@@ -385,8 +410,8 @@ export class TabChannelCore {
     this.group.updateChannel(this.tabId, weight, sounding);
 
     const measured =
-      measuredDb !== null
-      && measuredDb >= MIXER_CONFIG.gateDb
+      balanceLevelDb !== null
+      && sourceDb >= MIXER_CONFIG.gateDb
       && this.loudnessState.loudnessDb !== null;
     this.riseHoldSec = stepRiseHoldSec(this.riseHoldSec, this.fullSilenceSec, measured, dtSec);
 
@@ -417,12 +442,13 @@ export class TabChannelCore {
       autoBalance: this.autoBalance,
       autoBalanceGainDb: this.autoBalanceGainDb,
       allocationGainDb: this.allocationGainDb,
+      makeupGainDb: this.manualMakeupGainDb + (autoMakeupDb ?? 0),
     });
 
     const estimatedOutputDb =
-      windowMeanSquare <= 0 || this.currentLinearGain <= 0
+      compressedMeanSquare <= 0 || this.currentLinearGain <= 0
         ? DB_FLOOR
-        : rawWindowDb + linearToDb(this.currentLinearGain);
+        : meanSquareToDb(compressedMeanSquare) + linearToDb(this.currentLinearGain);
     const inaudible =
       !sounding
       && this.loudnessState.loudnessDb !== null
@@ -430,161 +456,6 @@ export class TabChannelCore {
     const audibleCoeff =
       targetLinearGain < this.currentLinearGain ? this.downSmoothCoeff : this.upSmoothCoeff;
     const smoothCoeff = inaudible ? this.silentSmoothCoeff : audibleCoeff;
-
-    this.currentLinearGain = applyPerSampleGain(
-      inputChannels,
-      outputChannels,
-      frameCount,
-      this.currentLinearGain,
-      targetLinearGain,
-      smoothCoeff,
-    );
-
-    const outStats = measureMultiChannelStats(outputChannels);
-    this.outputEnergyAccum += outStats.meanSquare * frameCount;
-    this.outputFramesAccum += frameCount;
-    this.framesSinceSnapshot += frameCount;
-
-    if (this.framesSinceSnapshot < this.snapshotIntervalFrames) {
-      return null;
-    }
-    this.framesSinceSnapshot %= this.snapshotIntervalFrames;
-    const outMeanSquare =
-      this.outputFramesAccum > 0 ? this.outputEnergyAccum / this.outputFramesAccum : 0;
-    this.outputEnergyAccum = 0;
-    this.outputFramesAccum = 0;
-
-    return {
-      inRmsDb: DB_FLOOR,
-      inPeakDb: DB_FLOOR,
-      outRmsDb: meanSquareToDb(outMeanSquare),
-      outPeakDb: DB_FLOOR,
-      autoMakeupDb: null,
-      mixerAutoDb:
-        this.autoBalance && this.ratioPercent > 0
-          ? this.autoBalanceGainDb + this.allocationGainDb
-          : null,
-      fullSilenceSec: this.fullSilenceSec,
-    };
-  }
-}
-
-// 全タブの音声を合成したマスターバス用の計測・自動 Makeup 制御コア。
-// input 0 に masterCompressor の出力、input 1 に masterCompressor 手前の合成入力を受け取る。
-export class MasterLevelCore {
-  private readonly sampleRate: number;
-  private readonly preDelayBlocks: number;
-  private readonly downSmoothCoeff: number;
-  private readonly upSmoothCoeff: number;
-  private readonly snapshotIntervalFrames: number;
-  private readonly inputEnergyRing: BlockEnergyRing;
-  private readonly compressedEnergyRing: BlockEnergyRing;
-
-  private autoMakeup: boolean;
-  private staticCompensationDb: number;
-  private autoMakeupState: AutoMakeupState = INITIAL_AUTO_MAKEUP_STATE;
-
-  private currentLinearGain = 1;
-  private framesSinceSnapshot = 0;
-  private pendingInputPeak = 0;
-  private disposed = false;
-
-  constructor(sampleRate: number, options: MasterLevelProcessorOptions) {
-    this.sampleRate = sampleRate;
-    const windowBlocks = Math.max(
-      1,
-      Math.round((LEVELER_ENERGY_WINDOW_SEC * sampleRate) / DEFAULT_QUANTUM_FRAMES),
-    );
-    this.preDelayBlocks = Math.max(
-      0,
-      Math.ceil((COMPRESSOR_PRE_DELAY_SEC * sampleRate) / DEFAULT_QUANTUM_FRAMES),
-    );
-    this.downSmoothCoeff = computeOnePoleCoeff(sampleRate, LEVELER_DOWN_APPLY_SMOOTHING_SEC);
-    this.upSmoothCoeff = computeOnePoleCoeff(sampleRate, LEVELER_UP_APPLY_SMOOTHING_SEC);
-    this.snapshotIntervalFrames = Math.max(1, Math.round(sampleRate / METER_HZ));
-    this.inputEnergyRing = new BlockEnergyRing(windowBlocks, this.preDelayBlocks);
-    this.compressedEnergyRing = new BlockEnergyRing(windowBlocks, 0);
-
-    this.autoMakeup = options.autoMakeup;
-    this.staticCompensationDb = options.staticCompensationDb;
-  }
-
-  isDisposed(): boolean {
-    return this.disposed;
-  }
-
-  handleCommand(command: MasterLevelWorkletCommand): void {
-    switch (command.type) {
-      case 'update-master-params': {
-        if (this.autoMakeup !== command.autoMakeup) {
-          this.autoMakeupState = INITIAL_AUTO_MAKEUP_STATE;
-        }
-        this.autoMakeup = command.autoMakeup;
-        this.staticCompensationDb = command.staticCompensationDb;
-        break;
-      }
-      case 'reset-master': {
-        this.autoMakeupState = INITIAL_AUTO_MAKEUP_STATE;
-        this.inputEnergyRing.reset();
-        this.compressedEnergyRing.reset();
-        this.currentLinearGain = 1;
-        this.pendingInputPeak = 0;
-        break;
-      }
-      case 'dispose': {
-        this.disposed = true;
-        break;
-      }
-    }
-  }
-
-  processQuantum(
-    compressedChannels: readonly Float32Array[],
-    masterInputChannels: readonly Float32Array[],
-    outputChannels: readonly Float32Array[],
-  ): MasterLevelWorkletSnapshot | null {
-    if (this.disposed) return null;
-
-    const frameCount =
-      outputChannels[0]?.length
-      ?? compressedChannels[0]?.length
-      ?? masterInputChannels[0]?.length
-      ?? 0;
-    if (frameCount <= 0) return null;
-
-    const dtSec = frameCount / this.sampleRate;
-    const inputStats = measureMultiChannelStats(masterInputChannels);
-    const compressedStats = measureMultiChannelStats(compressedChannels);
-
-    if (inputStats.peak > this.pendingInputPeak) {
-      this.pendingInputPeak = inputStats.peak;
-    }
-
-    this.inputEnergyRing.push(inputStats.meanSquare);
-    this.compressedEnergyRing.push(compressedStats.meanSquare);
-
-    const latestInputMeanSquare = this.inputEnergyRing.average(0) ?? 0;
-    const alignedInputMeanSquare = this.inputEnergyRing.average(this.preDelayBlocks);
-    const compressedWindowMeanSquare = this.compressedEnergyRing.average(0) ?? 0;
-
-    let autoMakeupDb: number | null = null;
-    if (this.autoMakeup) {
-      if (alignedInputMeanSquare !== null) {
-        this.autoMakeupState = stepAutoMakeup(this.autoMakeupState, {
-          inputMeanSquare: alignedInputMeanSquare,
-          compressedMeanSquare: compressedWindowMeanSquare,
-          staticCompensationDb: this.staticCompensationDb,
-          dtSec,
-        });
-      }
-      autoMakeupDb = this.autoMakeupState.gainDb;
-    } else {
-      this.autoMakeupState = INITIAL_AUTO_MAKEUP_STATE;
-    }
-
-    const targetLinearGain = dbToLinear(autoMakeupDb ?? 0);
-    const smoothCoeff =
-      targetLinearGain < this.currentLinearGain ? this.downSmoothCoeff : this.upSmoothCoeff;
 
     this.currentLinearGain = applyPerSampleGain(
       compressedChannels,
@@ -595,18 +466,36 @@ export class MasterLevelCore {
       smoothCoeff,
     );
 
+    const outStats = measureMultiChannelStats(outputChannels);
+    this.outputEnergyAccum += outStats.meanSquare * frameCount;
+    this.outputFramesAccum += frameCount;
+    this.pendingOutputPeak = Math.max(this.pendingOutputPeak, outStats.peak);
     this.framesSinceSnapshot += frameCount;
+
     if (this.framesSinceSnapshot < this.snapshotIntervalFrames) {
       return null;
     }
     this.framesSinceSnapshot %= this.snapshotIntervalFrames;
-    const snapshotPeak = this.pendingInputPeak;
-    this.pendingInputPeak = 0;
+    const outMeanSquare =
+      this.outputFramesAccum > 0 ? this.outputEnergyAccum / this.outputFramesAccum : 0;
+    this.outputEnergyAccum = 0;
+    this.outputFramesAccum = 0;
+    const sourcePeak = this.pendingSourcePeak;
+    const outputPeak = this.pendingOutputPeak;
+    this.pendingSourcePeak = 0;
+    this.pendingOutputPeak = 0;
 
     return {
-      inRmsDb: meanSquareToDb(latestInputMeanSquare),
-      inPeakDb: linearToDb(snapshotPeak),
+      inRmsDb: sourceDb,
+      inPeakDb: linearToDb(sourcePeak),
+      outRmsDb: meanSquareToDb(outMeanSquare),
+      outPeakDb: linearToDb(outputPeak),
       autoMakeupDb,
+      mixerAutoDb:
+        this.autoBalance && this.ratioPercent > 0
+          ? this.autoBalanceGainDb + this.allocationGainDb
+          : null,
+      fullSilenceSec: this.fullSilenceSec,
     };
   }
 }

@@ -2,14 +2,14 @@ import { updateExponentialAverage } from './auto-makeup';
 import { clampDb, dbToLinear, meanSquareToDb } from './level-math';
 import { ratioPercentToWeight } from './tab-mixer';
 
-// ミキサー: コンプレッサー ON の各タブの音量を、全タブ共通の目標の音量 (ミキサー設定の targetLevelDb) に寄せる。
+// ミキサー: タブごとのコンプレッサーを通した後の音量を、全タブ共通の目標の音量 (ミキサー設定の targetLevelDb) に寄せる。
 // 自動補正はそのタブの音量と目標の音量だけで決め、他のタブの音量・一時停止・タブの増減には依らない。
 // 他のタブの音量から基準を決めると (以前の版は音が出ているタブの中央値)、1 つのタブが大きくなったり
 // 一時停止したりしただけで、音量が変わっていないタブの補正まで上がるため。
 // 自動補正は、下げる向きにはすぐに付いていき、上げる向きは 1 秒あたり autoGainRiseDbPerSec までに抑える
 // (stepAutoBalanceGain)。音が出ていないタブは正の補正だけを 0 dB に戻す。
-// 各タブのミキサーゲイン = 自動補正 (自動追従 ON のとき) + 手動オフセット。
-// 自動追従 OFF のときは手動オフセットだけが掛かる、単純なタブ別ボリュームになる。
+// 各タブのミキサーゲイン = 自動補正 (自動追従 ON のとき) + 比率による配分。
+// 自動追従 OFF のときは比率による配分だけが掛かる。
 // 揃える音量 (バランス基準の音量) には手動 Makeup を含めない。手動 Makeup は自動 Makeup と同じく
 // 基準に加算するオフセットなので、自動追従 ON でも「他のタブよりその dB だけ大きい・小さい」が残る。
 
@@ -90,7 +90,7 @@ export type MixerConfig = {
   maxAutoGainDb: number;
   // 自動補正を上げる向きの速さの上限 (dB/秒)。下げる向きには上限を設けない
   autoGainRiseDbPerSec: number;
-  // 状態を初期化してからこの秒数までのブロックは平均に使わない。コンプレッサーを ON にした直後は
+  // 状態を初期化してからこの秒数までのブロックは平均に使わない。タブを ON にした直後は
   // compressor の内部遅延とエネルギー計測窓がまだ新しい音で埋まっておらず、
   // 実際より低い値を平均の初期値にしてしまうため
   warmupSec: number;
@@ -781,26 +781,20 @@ export const stepAutoBalanceGain = (
 };
 
 export type BalanceLevelInput = {
-  // compressor 出力 (makeupGain 手前) の平均二乗
+  // compressor 出力 (静的補正を掛けた後) の平均二乗
   compressedMeanSquare: number;
-  // makeupGain の静的補正
-  staticCompensationDb: number;
   // 自動 Makeup のゲイン。動作していなければ null (0 dB として扱う)
   autoMakeupDb: number | null;
 };
 
-// バランス基準の音量 (dBFS) を、compressor 出力の計測値に静的補正と自動 Makeup のゲインを足して求める。
+// バランス基準の音量 (dBFS) を、静的補正後の compressor 出力の計測値に、自動 Makeup のゲインを足して求める。
 // 手動 Makeup は基準に加算するオフセットとして残すため含めない (ファイル冒頭のコメントを参照)。
-// meanSquareToDb(compressedMeanSquare) + staticCompensationDb + (autoMakeupDb ?? 0)
+// meanSquareToDb(compressedMeanSquare) + (autoMakeupDb ?? 0)
 // compressedMeanSquare が 0 以下なら計測できないものとして null を返す
 // (DB_FLOOR に丸めた値を音量として平均に入れないため)。
 export const estimateBalanceLevelDb = (input: BalanceLevelInput): number | null => {
   if (input.compressedMeanSquare <= 0) return null;
-  return (
-    meanSquareToDb(input.compressedMeanSquare)
-    + input.staticCompensationDb
-    + (input.autoMakeupDb ?? 0)
-  );
+  return meanSquareToDb(input.compressedMeanSquare) + (input.autoMakeupDb ?? 0);
 };
 
 // 他タブの発音状態から求めた重み二乗和 (Σ_{j != self} w_j^2) を滑らかに追従する時定数 (秒)。
@@ -829,10 +823,10 @@ export const stepEffectiveOtherWeightSquare = (
 //   multiTabFactor = max(1, w_self) / sqrt(max(1, w_self^2 + S_other))
 // に分解したうちの multiTabFactor を dB で表す:
 // - 単独タブ (S_other = 0) では w_self の値に関わらず 0 dB になり、50% 以下では soloFader = w_self で減衰、
-//   50% 超ではマスター天井 (1.0) に収まる
+//   50% 超では上限 (1.0) に収まる
 // - 少なくとも 1 タブが既定の中央 (w >= 1) 以上で鳴っている複数タブ再生時は w_self^2 + S_other >= 1 となるため、
 //   g_i = w_i / sqrt(Σ w_k^2) となり、他タブを下げなくても特定のタブを 50% より上げれば相対的に大きくなり、
-//   かつ全タブの合計パワー Σ g_i^2 = 1.0 (マスターの目標音量) が保たれる
+//   かつ全タブの合計パワー Σ g_i^2 = 1.0 (目標の音量) が保たれる
 export const computeMultiTabAllocationTargetDb = (
   selfWeight: number,
   otherSoundingWeightSquareSum: number,
@@ -850,6 +844,8 @@ export type ChannelLinearGainInput = {
   autoBalance: boolean;
   autoBalanceGainDb: number;
   allocationGainDb: number;
+  // コンプレッサーの Makeup (手動 + 自動、dB)
+  makeupGainDb: number;
 };
 
 // タブのチャンネルストリップに掛ける最終リニア倍率を返す。
@@ -857,10 +853,11 @@ export type ChannelLinearGainInput = {
 // - soloFader (min(1, w)) × multiTabFactor (dbToLinear(allocationGainDb)) = w / sqrt(max(1, w^2 + S_other)) により、
 //   自動追従の ON / OFF に関わらず他タブとの比率配分が働く
 // - 自動追従 ON のときはさらに単体の自動音量揃え (autoBalanceGainDb) を掛ける
+// - コンプレッサーの Makeup (makeupGainDb) は、自動追従の ON / OFF に関わらず掛ける
 export const computeChannelLinearGain = (input: ChannelLinearGainInput): number => {
   const weight = ratioPercentToWeight(input.ratioPercent);
   if (weight <= 0) return 0;
   const soloFader = Math.min(1, weight);
   const autoDb = input.autoBalance ? input.autoBalanceGainDb : 0;
-  return soloFader * dbToLinear(autoDb + input.allocationGainDb);
+  return soloFader * dbToLinear(input.makeupGainDb + autoDb + input.allocationGainDb);
 };

@@ -40,10 +40,8 @@ export const INITIAL_AUTO_MAKEUP_STATE: AutoMakeupState = {
 export type AutoMakeupMeasurement = {
   // 今回のブロックの入力の平均二乗
   inputMeanSquare: number;
-  // 今回のブロックの compressor 出力の平均二乗
+  // 今回のブロックの compressor 出力 (静的補正を掛けた後) の平均二乗
   compressedMeanSquare: number;
-  // makeupGain に既に掛かっている静的補正 (estimateAutoMakeupCompensationDb の値。通常は負)
-  staticCompensationDb: number;
   // 前回の計測からの経過秒
   dtSec: number;
 };
@@ -68,8 +66,7 @@ export const updateExponentialAverage = (
 // 1. 入力の RMS (meanSquareToDb(inputMeanSquare)) が config.gateDb 未満なら、state をそのまま返す
 // 2. compressedMeanSquare が 0 以下なら、state をそのまま返す
 // 3. residualDb = meanSquareToDb(inputMeanSquare) - meanSquareToDb(compressedMeanSquare)
-//                 - staticCompensationDb
-//    (静的補正は makeupGain で既に掛かっているため、その分を差し引いた残りが自動ゲインの目標)
+//    (compressor 出力には静的補正が既に掛かっているため、残りの差がそのまま自動ゲインの目標になる)
 // 4. gainDb = clamp(
 //      updateExponentialAverage(state.gainDb, residualDb, dtSec, config.timeConstantSec),
 //      config.minGainDb, config.maxGainDb,
@@ -85,10 +82,7 @@ export const stepAutoMakeup = (
   if (inputDb < config.gateDb) return state;
   if (measurement.compressedMeanSquare <= 0) return state;
 
-  const residualDb =
-    inputDb
-    - meanSquareToDb(measurement.compressedMeanSquare)
-    - measurement.staticCompensationDb;
+  const residualDb = inputDb - meanSquareToDb(measurement.compressedMeanSquare);
   const averagedDb = updateExponentialAverage(
     state.gainDb,
     residualDb,
