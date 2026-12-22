@@ -12,9 +12,8 @@ export type Msg =
   | { type: 'UPDATE_COMMON_COMPRESSOR_SETTINGS'; settings: CommonCompressorSettings }
   // SW → Offscreen: 共通設定を、上書きが無いタブのコンプレッサーに反映させる。Offscreen は版数の新しい方だけを採る
   | { type: 'SET_COMMON_COMPRESSOR_SETTINGS'; settings: CommonCompressorSettings }
-  // popup → SW: タブごとの設定の上書きを storage に保存した後に送る。SW は storage の最新値を読んで転送する
-  | { type: 'UPDATE_TAB_COMPRESSOR_OVERRIDE'; tabId: number }
-  // SW → Offscreen: タブごとの設定の上書きを、そのタブのコンプレッサーに反映させる
+  // SW → Offscreen: タブごとの設定の上書きを、そのタブのコンプレッサーに反映させる。
+  // SW は storage に保存された上書きの変化を見て送る
   | {
     type: 'SET_TAB_COMPRESSOR_OVERRIDE';
     tabId: number;

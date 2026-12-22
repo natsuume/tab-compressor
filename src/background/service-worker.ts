@@ -17,6 +17,7 @@ import { DEFAULT_MIXER_SETTINGS, loadMixerSettings } from '@/shared/mixer-settin
 import { isPageChange } from '@/shared/page-change';
 import {
   loadTabCompressorOverride,
+  parseTabCompressorOverrideStorageKey,
   tabCompressorOverrideStorageKey,
 } from '@/shared/tab-compressor-override';
 import {
@@ -469,16 +470,6 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
             await withBadgeRefresh(raw.tabId, () => turnOffTabAndReleaseCapture(raw.tabId));
             return { ok: true };
           }
-          case 'UPDATE_TAB_COMPRESSOR_OVERRIDE': {
-            if (await isMonitoredTab(raw.tabId)) {
-              await sendOrCleanupOnMissingGraph(raw.tabId, {
-                type: 'SET_TAB_COMPRESSOR_OVERRIDE',
-                tabId: raw.tabId,
-                compressorOverride: await loadTabCompressorOverride(raw.tabId),
-              });
-            }
-            return { ok: true };
-          }
           case 'UPDATE_MIXER_RATIO': {
             if (await isMonitoredTab(raw.tabId)) {
               await sendOrCleanupOnMissingGraph(raw.tabId, {
@@ -576,6 +567,30 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
   if (!(AUTO_ENABLE_SETTINGS_STORAGE_KEY in changes)) return;
   void refreshAudibleTabBadges();
+});
+
+// 保存されたタブごとの設定の上書きを、そのタブのコンプレッサーに反映する。storage の最新値を読んで送るので、
+// 変化の通知が続けて届いても、最後に保存した値が残る。
+const applyTabCompressorOverride = async (tabId: number): Promise<void> => {
+  await syncMonitoredTabsIfStale();
+  if (!(await isMonitoredTab(tabId))) return;
+  await sendOrCleanupOnMissingGraph(tabId, {
+    type: 'SET_TAB_COMPRESSOR_OVERRIDE',
+    tabId,
+    compressorOverride: await loadTabCompressorOverride(tabId),
+  });
+};
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'session') return;
+  for (const [key, change] of Object.entries(changes)) {
+    const tabId = parseTabCompressorOverrideStorageKey(key);
+    // タブを閉じて上書きを削除したときは、グラフも破棄されるので何もしない
+    if (tabId === null || change.newValue === undefined) continue;
+    void withTabLock(tabId, () => applyTabCompressorOverride(tabId)).catch((err: unknown) => {
+      console.warn('[tab-volume-balancer] apply tab compressor override failed', err);
+    });
+  }
 });
 
 const releaseCaptureAfterFailedTurnOn = async (tabId: number): Promise<void> => {

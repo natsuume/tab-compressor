@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Msg } from '@/shared/messages';
 import {
   loadTabCompressorOverride,
   normalizeTabCompressorOverride,
@@ -55,8 +54,8 @@ export const useTabCompressorOverride = (tabId: number | null): UseTabCompressor
     };
   }, [tabId]);
 
-  // 画面にはすぐ反映し、保存した後に SW へ反映を依頼する。SW は storage の最新値を読むので、
-  // 依頼の届く順が前後しても最後に保存した値が残る。
+  // 画面にはすぐ反映し、storage に保存する。鳴っている音への反映は、SW が storage の変化を見て行う。
+  // popup から依頼すると、保存した直後に popup を閉じたときに依頼が送られず、反映されないため。
   const save = useCallback(
     async (next: TabCompressorOverride): Promise<void> => {
       if (tabId === null) return;
@@ -73,8 +72,6 @@ export const useTabCompressorOverride = (tabId: number | null): UseTabCompressor
           }).catch(() => undefined);
         }
       }
-      const message: Msg = { type: 'UPDATE_TAB_COMPRESSOR_OVERRIDE', tabId };
-      await chrome.runtime.sendMessage(message);
     },
     [tabId],
   );

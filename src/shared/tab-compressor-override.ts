@@ -12,8 +12,17 @@ export type TabCompressorOverride = CompressorSettings & {
   enabled: boolean;
 };
 
+const STORAGE_KEY_PREFIX = 'compressor_override_';
+
 export const tabCompressorOverrideStorageKey = (tabId: number): string =>
-  `compressor_override_${String(tabId)}`;
+  `${STORAGE_KEY_PREFIX}${String(tabId)}`;
+
+// storage のキーがタブごとの設定の上書きのものなら、そのタブの ID を返す。それ以外は null
+export const parseTabCompressorOverrideStorageKey = (key: string): number | null => {
+  if (!key.startsWith(STORAGE_KEY_PREFIX)) return null;
+  const tabIdText = key.slice(STORAGE_KEY_PREFIX.length);
+  return /^\d+$/.test(tabIdText) ? Number(tabIdText) : null;
+};
 
 // storage から読んだ値を TabCompressorOverride に整える。
 // object でない値と、params が object でない値は、上書きが無いもの (null) として扱う。

@@ -430,12 +430,14 @@ export class TabChannelCore {
 
   // カーブを変えて圧縮後の音量が levelShiftDb だけ変わる分を、自動 Makeup に反映した状態を返す。
   // residualDb は、変える前のカーブでの「圧縮前の音量 - 圧縮後の音量」。
+  // 再生中は、今の値を変化の分だけ動かして、音量が急に変わらないようにする。音が止まっている間は、音量の平均から
+  // 求め直す。収束する途中で止まった値に変化の分を足すと、新しいカーブに合わない値で再開してしまうため
   private autoMakeupStateAfterCurveChange(
     levelShiftDb: number,
     residualDb: number,
   ): AutoMakeupState {
     if (!this.autoMakeup) return this.autoMakeupState;
-    return this.autoMakeupMeasured
+    return this.autoMakeupMeasured && isTabSounding(this.loudnessState)
       ? shiftAutoMakeupForCurveChange(this.autoMakeupState, levelShiftDb, residualDb)
       : settledAutoMakeupState(residualDb - levelShiftDb);
   }
@@ -635,6 +637,16 @@ export class TabChannelCore {
       allocationGainDb: this.allocationGainDb,
       makeupGainDb: this.manualMakeupGainDb + appliedAutoMakeupDb,
     });
+
+    // 反映を待つ間に適用中のゲインを下げるときは、滑らかに変えずにすぐ下げる。変えてすぐに再開すると、下がりきる
+    // 前のゲインが鳴り始めに掛かるため。計測した音がまだ完全な無音の間だけなので、音の途切れは聞こえない
+    if (
+      this.curveShapeBeforeMeasurement !== null
+      && this.fullSilenceSec > 0
+      && targetLinearGain < this.currentLinearGain
+    ) {
+      this.currentLinearGain = targetLinearGain;
+    }
 
     const estimatedOutputDb =
       compressedMeanSquare <= 0 || this.currentLinearGain <= 0

@@ -8,6 +8,7 @@ import {
   normalizeTabCompressorOverride,
   resolveCompressorSettings,
   switchTabCompressorOverride,
+  parseTabCompressorOverrideStorageKey,
   tabCompressorOverrideStorageKey,
   type TabCompressorOverride,
 } from './tab-compressor-override';
@@ -53,6 +54,18 @@ describe('normalizeTabCompressorOverride', () => {
       presetId: 'custom',
       params: { ...FALLBACK_PARAMS, threshold: -18 },
     });
+  });
+});
+
+describe('parseTabCompressorOverrideStorageKey', () => {
+  it('上書きのキーからタブの ID を取り出す', () => {
+    expect(parseTabCompressorOverrideStorageKey(tabCompressorOverrideStorageKey(12))).toBe(12);
+  });
+
+  it('ほかのキーと、ID が数字でないキーは null にする', () => {
+    expect(parseTabCompressorOverrideStorageKey('mixer_ratio_12')).toBeNull();
+    expect(parseTabCompressorOverrideStorageKey('compressor_override_')).toBeNull();
+    expect(parseTabCompressorOverrideStorageKey('compressor_override_abc')).toBeNull();
   });
 });
 
