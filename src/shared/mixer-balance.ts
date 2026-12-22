@@ -792,22 +792,29 @@ export const measureBalanceLevelDb = (compressedMeanSquare: number): number | nu
 // 同じ大きさだけ反対向きに動かすので、変更の前後で出力の音量は変わらない。
 // 音源の音量の変化と違って変化の大きさがわかっているため、上げる向きの速さの上限は掛けない。
 // neededGainDb は、変わる前の音量を目標に揃えるのに必要な補正 (範囲を掛ける前の、目標の音量 - 揃える音量)。
-// 揃える音量が上がる向きでは、変わった後に必要な補正 (今の補正の方が低ければ今の補正) より下げない。
-// 今の補正は、範囲の上限や一時停止中の 0 dB で切られて neededGainDb より低いことがあり、そこから変化の分を
-// すべて引くと、圧縮を強めてから元に戻したときなどに補正が下がりすぎて、上げ直す間小さく鳴るため。
+// upperLimitDb は今の補正に掛かっている上限で、普段は config.maxAutoGainDb、音が出ていないタブでは 0 dB。
+// 補正が上限で切られているときは、切られた値ではなく neededGainDb から動かす。切られた値から動かすと、
+// 圧縮を強めてから元に戻したときなどに補正が下がりすぎて、上げ直す間小さく鳴るため。
+// それ以外では、上がる向きと下がる向きで同じ大きさだけ動かす。自動 Makeup のように揺れ続ける値で片方だけを
+// 弱めると、揺れるたびに補正が上がり、上げる向きの速さの上限を超えるため。
 export const compensateLevelShift = (
   autoBalanceGainDb: number,
   levelShiftDb: number,
   neededGainDb: number,
+  upperLimitDb = MIXER_CONFIG.maxAutoGainDb,
   config: MixerConfig = MIXER_CONFIG,
 ): number => {
-  const lowestGainDb = Math.min(autoBalanceGainDb, neededGainDb - levelShiftDb);
-  return clampDb(
-    Math.max(autoBalanceGainDb - levelShiftDb, lowestGainDb),
-    config.minAutoGainDb,
-    config.maxAutoGainDb,
-  );
+  const cutAtUpperLimit = autoBalanceGainDb >= upperLimitDb && neededGainDb > upperLimitDb;
+  const baseGainDb = cutAtUpperLimit ? neededGainDb : autoBalanceGainDb;
+  return clampDb(baseGainDb - levelShiftDb, config.minAutoGainDb, upperLimitDb);
 };
+
+// 音が出ているかに応じた、自動補正の上限 (dB)。stepAutoBalanceGain は、音が出ていないタブの正の補正を 0 dB に戻す。
+export const autoGainUpperLimitDb = (
+  state: TabLoudnessState,
+  config: MixerConfig = MIXER_CONFIG,
+): number =>
+  isTabSounding(state, config) ? config.maxAutoGainDb : 0;
 
 // 覚えた自動補正 (levelsBeforeRise) に compensateLevelShift を適用した状態を返す。
 // targetBeforeMakeupDb は、平均した音量 (自動 Makeup を足す前) で表した目標の音量 (目標の音量 - 自動 Makeup)。
@@ -827,6 +834,7 @@ export const compensateLevelsBeforeRise = (
         levelsBeforeRise.autoBalanceGainDb,
         levelShiftDb,
         targetBeforeMakeupDb - levelsBeforeRise.loudnessDb,
+        config.maxAutoGainDb,
         config,
       ),
     },
@@ -864,6 +872,7 @@ export const shiftLoudnessForCurveChange = (
         levelsBeforeRise.autoBalanceGainDb,
         shiftBeforeRiseDb,
         targetBeforeMakeupDb - levelsBeforeRise.loudnessDb,
+        autoGainUpperLimitDb(state, config),
         config,
       ),
     },

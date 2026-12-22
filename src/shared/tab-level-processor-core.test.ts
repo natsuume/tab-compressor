@@ -592,6 +592,26 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
     expect(maxOutputDb(snapshots)).toBeLessThan(TARGET_LEVEL_DB + 1);
   });
 
+  it('長い無音から再開した後の 10 秒の間は、自動 Makeup が揺れても音量を上げない', () => {
+    const core = new TabChannelCore(
+      SAMPLE_RATE,
+      createChannelOptions({ autoMakeup: true, curveShape: STRONG_CURVE }),
+    );
+    feedCompressed(core, 8, -8, STRONG_CURVE);
+    feedChannelSeconds(core, 61, -100);
+    // 自動 Makeup とミキサーの補正の合計 (圧縮後の音に掛かるゲイン)
+    const totalGainDb = ({ lastSnapshot }: ChannelFeedResult): number =>
+      (lastSnapshot?.autoMakeupDb ?? Number.NaN) + (lastSnapshot?.mixerAutoDb ?? Number.NaN);
+
+    const first = totalGainDb(feedCompressed(core, 0.5, -36, STRONG_CURVE));
+    let last = first;
+    for (let count = 0; count < 9; count += 1) {
+      feedCompressed(core, 0.5, -20, STRONG_CURVE);
+      last = totalGainDb(feedCompressed(core, 0.5, -36, STRONG_CURVE));
+    }
+    expect(last - first).toBeLessThan(0.5);
+  });
+
   it('カーブが同じ通知を 30 ms ごとに送り続けても、出力は変わらない', () => {
     const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions());
     const before = outputLevelDb(feedChannelSeconds(core, 8, -30).lastOutput);

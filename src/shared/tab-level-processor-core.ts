@@ -13,6 +13,7 @@ import {
 import { dbToLinear, linearToDb, meanSquareToDb } from './level-math';
 import { stepRiseHoldSec, stepTabActivity } from './mixer-activity';
 import {
+  autoGainUpperLimitDb,
   compensateLevelsBeforeRise,
   compensateLevelShift,
   computeChannelLinearGain,
@@ -365,7 +366,7 @@ export class TabChannelCore {
   }
 
   // 揃える音量が levelShiftDb だけ変わる分を、自動補正で打ち消す。計測済みの音量と自動 Makeup を更新する前に呼ぶ。
-  private compensateAutoBalanceGain(levelShiftDb: number): void {
+  private compensateAutoBalanceGain(levelShiftDb: number, upperLimitDb: number): void {
     const { loudnessDb } = this.loudnessState;
     const neededGainDb =
       loudnessDb === null ? this.autoBalanceGainDb : this.targetBeforeMakeupDb() - loudnessDb;
@@ -373,6 +374,7 @@ export class TabChannelCore {
       this.autoBalanceGainDb,
       levelShiftDb,
       neededGainDb,
+      upperLimitDb,
     );
   }
 
@@ -380,7 +382,9 @@ export class TabChannelCore {
   private setAutoMakeupState(next: AutoMakeupState): void {
     const levelShiftDb = next.gainDb - this.autoMakeupState.gainDb;
     const targetBeforeMakeupDb = this.targetBeforeMakeupDb();
-    this.compensateAutoBalanceGain(levelShiftDb);
+    // 自動 Makeup は音が出ているブロックでだけ動く。無音が明けた最初のブロックではまだ音が出ていない状態に
+    // 見えるため、音が出ていないタブの上限 (0 dB) は使わない
+    this.compensateAutoBalanceGain(levelShiftDb, MIXER_CONFIG.maxAutoGainDb);
     this.loudnessState = compensateLevelsBeforeRise(
       this.loudnessState,
       levelShiftDb,
@@ -410,7 +414,10 @@ export class TabChannelCore {
     }
     const levelShiftAt = (inputDb: number): number =>
       computeOutputDb(inputDb, next) - computeOutputDb(inputDb, previous);
-    this.compensateAutoBalanceGain(levelShiftAt(inputLoudnessDb));
+    this.compensateAutoBalanceGain(
+      levelShiftAt(inputLoudnessDb),
+      autoGainUpperLimitDb(this.loudnessState),
+    );
     this.loudnessState = shiftLoudnessForCurveChange(
       this.loudnessState,
       levelShiftAt,
@@ -429,9 +436,11 @@ export class TabChannelCore {
     const levelShiftDb =
       computeOutputDb(inputLoudnessDb, this.curveShape) - computeOutputDb(inputLoudnessDb, previous);
     const neededGainBeforeChangeDb = this.targetBeforeMakeupDb() - (loudnessDb - levelShiftDb);
-    this.autoBalanceGainDb = Math.min(
+    this.autoBalanceGainDb = compensateLevelShift(
+      this.autoBalanceGainDb,
+      levelShiftDb,
+      neededGainBeforeChangeDb,
       0,
-      compensateLevelShift(this.autoBalanceGainDb, levelShiftDb, neededGainBeforeChangeDb),
     );
   }
 
