@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  compensateLevelShift,
   computeChannelLinearGain,
   computeMultiTabAllocationTargetDb,
-  estimateBalanceLevelDb,
   INITIAL_TAB_LOUDNESS_STATE,
   isTabSounding,
+  measureBalanceLevelDb,
   MIXER_CONFIG,
+  shiftLoudnessForCurveChange,
   stepAutoBalanceGain,
   stepEffectiveOtherWeightSquare,
   stepTabLoudness,
@@ -1108,33 +1110,47 @@ describe('自動補正の追従 (音量の計測と組み合わせた試算)', (
   });
 });
 
-describe('estimateBalanceLevelDb', () => {
-  it('静的補正後の compressor 出力の音量に、自動 Makeup を足す (手動 Makeup は含めない)', () => {
-    // -20 + 2 = -18
-    expect(
-      estimateBalanceLevelDb({
-        compressedMeanSquare: 0.01,
-        autoMakeupDb: 2,
-      }),
-    ).toBeCloseTo(-18);
-  });
-
-  it('自動 Makeup が動作していない (null) なら 0 dB として扱う', () => {
-    expect(
-      estimateBalanceLevelDb({
-        compressedMeanSquare: 0.01,
-        autoMakeupDb: null,
-      }),
-    ).toBeCloseTo(-20);
+describe('measureBalanceLevelDb', () => {
+  it('静的補正後の compressor 出力の平均二乗を dBFS に変える', () => {
+    expect(measureBalanceLevelDb(0.01)).toBeCloseTo(-20);
   });
 
   it('compressor 出力の平均二乗が 0 なら、計測できないものとして null を返す', () => {
-    expect(
-      estimateBalanceLevelDb({
-        compressedMeanSquare: 0,
-        autoMakeupDb: null,
-      }),
-    ).toBeNull();
+    expect(measureBalanceLevelDb(0)).toBeNull();
+  });
+});
+
+describe('compensateLevelShift', () => {
+  it('揃える音量が変わる分だけ、自動補正を反対向きに動かす', () => {
+    expect(compensateLevelShift(-4, 3)).toBe(-7);
+    expect(compensateLevelShift(-4, -3)).toBe(-1);
+  });
+
+  it('自動補正の範囲を超えない', () => {
+    expect(compensateLevelShift(4, -10)).toBe(MIXER_CONFIG.maxAutoGainDb);
+    expect(compensateLevelShift(-20, 10)).toBe(MIXER_CONFIG.minAutoGainDb);
+  });
+});
+
+describe('shiftLoudnessForCurveChange', () => {
+  // 入力の音量が大きいほど大きく下がるカーブの変更 (0 dB で -10 dB、-20 dB で 0 dB)
+  const levelShiftAt = (inputDb: number): number => Math.min(0, -(inputDb + 20) / 2);
+
+  it('それぞれの平均を、対応する入力の音量での変化の分だけずらし、保留の状態は変えない', () => {
+    const state = settledState(-20, {
+      inputLoudnessDb: -10,
+      fastInputLoudnessDb: -20,
+      recentInputLoudnessDb: 0,
+      dropPendingSec: 2,
+    });
+    const shifted = shiftLoudnessForCurveChange(state, levelShiftAt);
+    expect(shifted).toEqual({ ...state, loudnessDb: -25, recentLoudnessDb: -30 });
+  });
+
+  it('未計測なら何も変えない', () => {
+    expect(shiftLoudnessForCurveChange(WARMED_UP_INITIAL_STATE, levelShiftAt)).toEqual(
+      WARMED_UP_INITIAL_STATE,
+    );
   });
 });
 

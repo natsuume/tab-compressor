@@ -141,7 +141,7 @@ export type LevelsBeforeRise = {
 
 // タブ 1 つ分の音量の計測状態。
 export type TabLoudnessState = {
-  // バランス基準の音量 (dB) の遅い平均。自動補正に使う。未計測なら null
+  // バランス基準の音量 (dB、自動 Makeup を足す前) の遅い平均。自動補正に使う。未計測なら null
   loudnessDb: number | null;
   // バランス基準の音量 (dB) の速い平均。未計測なら null
   fastLoudnessDb: number | null;
@@ -200,7 +200,7 @@ export const INITIAL_TAB_LOUDNESS_STATE: TabLoudnessState = {
 export type TabLoudnessMeasurement = {
   // 今回のブロックの入力 RMS (dBFS)。ゲート判定と追従モードの判定に使う
   inputDb: number;
-  // 今回のブロックのバランス基準の音量 (dBFS)。compressor 出力が 0 で計測できなければ null
+  // 今回のブロックのバランス基準の音量 (dBFS、自動 Makeup を足す前)。compressor 出力が 0 で計測できなければ null
   balanceLevelDb: number | null;
   // 前回の計測からの経過秒。平均の更新に使う (呼び出し側が上限を設けている)
   dtSec: number;
@@ -720,7 +720,7 @@ export const isTabSounding = (
 export type AutoBalanceGainInput = {
   // 前回の tick までの自動補正 (dB)
   gainDb: number;
-  // タブの音量 (stepTabLoudness の遅い平均)。未計測なら null
+  // タブの音量 (stepTabLoudness の遅い平均 + 自動 Makeup)。未計測なら null
   loudnessDb: number | null;
   // 音が出ているタブか (isTabSounding の結果)
   sounding: boolean;
@@ -780,21 +780,76 @@ export const stepAutoBalanceGain = (
   );
 };
 
-export type BalanceLevelInput = {
-  // compressor 出力 (静的補正を掛けた後) の平均二乗
-  compressedMeanSquare: number;
-  // 自動 Makeup のゲイン。動作していなければ null (0 dB として扱う)
-  autoMakeupDb: number | null;
+// 静的補正後の compressor 出力の平均二乗を、音量の平均に入れる値 (dBFS) に変える。
+// 0 以下なら計測できないものとして null を返す (DB_FLOOR に丸めた値を音量として平均に入れないため)。
+// 自動 Makeup と手動 Makeup は含めない。自動 Makeup は値がわかっているので、音源の音量の変化と区別できるよう
+// 平均には入れず、目標の補正を求めるときに足す。手動 Makeup は基準に加算するオフセットとして残す
+// (ファイル冒頭のコメントを参照)。
+export const measureBalanceLevelDb = (compressedMeanSquare: number): number | null =>
+  compressedMeanSquare <= 0 ? null : meanSquareToDb(compressedMeanSquare);
+
+// コンプレッサーの設定の変更や自動 Makeup で、揃える音量が levelShiftDb だけ変わるときの自動補正を返す。
+// 同じ大きさだけ反対向きに動かすので、変更の前後で出力の音量は変わらない。
+// 音源の音量の変化と違って変化の大きさがわかっているため、上げる向きの速さの上限は掛けない。
+export const compensateLevelShift = (
+  autoBalanceGainDb: number,
+  levelShiftDb: number,
+  config: MixerConfig = MIXER_CONFIG,
+): number =>
+  clampDb(autoBalanceGainDb - levelShiftDb, config.minAutoGainDb, config.maxAutoGainDb);
+
+// 覚えた自動補正 (levelsBeforeRise) に compensateLevelShift を適用した状態を返す。
+export const compensateLevelsBeforeRise = (
+  state: TabLoudnessState,
+  levelShiftDb: number,
+  config: MixerConfig = MIXER_CONFIG,
+): TabLoudnessState => {
+  const { levelsBeforeRise } = state;
+  if (levelsBeforeRise === null || levelShiftDb === 0) return state;
+  return {
+    ...state,
+    levelsBeforeRise: {
+      ...levelsBeforeRise,
+      autoBalanceGainDb: compensateLevelShift(
+        levelsBeforeRise.autoBalanceGainDb,
+        levelShiftDb,
+        config,
+      ),
+    },
+  };
 };
 
-// バランス基準の音量 (dBFS) を、静的補正後の compressor 出力の計測値に、自動 Makeup のゲインを足して求める。
-// 手動 Makeup は基準に加算するオフセットとして残すため含めない (ファイル冒頭のコメントを参照)。
-// meanSquareToDb(compressedMeanSquare) + (autoMakeupDb ?? 0)
-// compressedMeanSquare が 0 以下なら計測できないものとして null を返す
-// (DB_FLOOR に丸めた値を音量として平均に入れないため)。
-export const estimateBalanceLevelDb = (input: BalanceLevelInput): number | null => {
-  if (input.compressedMeanSquare <= 0) return null;
-  return meanSquareToDb(input.compressedMeanSquare) + (input.autoMakeupDb ?? 0);
+// コンプレッサーのカーブを変えたときに、計測済みの音量を新しいカーブを通した場合の値へずらした状態を返す。
+// levelShiftAt は、入力の音量 (dB) での圧縮後の音量の変化 (dB) を返す関数。
+// ずらさないと、圧縮を強めて下がった音量を「音源が静かになった」とみなし、小さくなる向きの保留
+// (catchUpDropHoldSec) の間、小さく鳴り続ける。未計測の値は null のままにする。
+export const shiftLoudnessForCurveChange = (
+  state: TabLoudnessState,
+  levelShiftAt: (inputDb: number) => number,
+  config: MixerConfig = MIXER_CONFIG,
+): TabLoudnessState => {
+  const shift = (loudnessDb: number | null, inputDb: number | null): number | null =>
+    loudnessDb === null || inputDb === null ? loudnessDb : loudnessDb + levelShiftAt(inputDb);
+  const shifted = {
+    ...state,
+    loudnessDb: shift(state.loudnessDb, state.inputLoudnessDb),
+    fastLoudnessDb: shift(state.fastLoudnessDb, state.fastInputLoudnessDb),
+    recentLoudnessDb: shift(state.recentLoudnessDb, state.recentInputLoudnessDb),
+  };
+  const { levelsBeforeRise } = state;
+  if (levelsBeforeRise === null) return shifted;
+  const shiftBeforeRiseDb = levelShiftAt(levelsBeforeRise.inputLoudnessDb);
+  return compensateLevelsBeforeRise(
+    {
+      ...shifted,
+      levelsBeforeRise: {
+        ...levelsBeforeRise,
+        loudnessDb: levelsBeforeRise.loudnessDb + shiftBeforeRiseDb,
+      },
+    },
+    shiftBeforeRiseDb,
+    config,
+  );
 };
 
 // 他タブの発音状態から求めた重み二乗和 (Σ_{j != self} w_j^2) を滑らかに追従する時定数 (秒)。

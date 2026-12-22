@@ -1,5 +1,5 @@
 import type { CompressorParams } from '@/shared/compressor-params';
-import { estimateAutoMakeupCompensationDb } from '@/shared/compressor-curve';
+import { estimateAutoMakeupCompensationDb, type CurveShapeParams } from '@/shared/compressor-curve';
 import { PARAM_SMOOTHING_TIME_CONSTANT } from '@/shared/constants';
 import { computeLimiterCompensationDb, LIMITER_SETTINGS } from '@/shared/limiter';
 import {
@@ -30,6 +30,12 @@ const dbToLinear = (db: number): number => Math.pow(10, db / 20);
 // Chrome の DynamicsCompressorNode が内部で掛けるメイクアップを打ち消す倍率。
 const computeStaticCompensationLinear = (params: CompressorParams): number =>
   dbToLinear(estimateAutoMakeupCompensationDb(params));
+
+const pickCurveShape = ({ threshold, knee, ratio }: CompressorParams): CurveShapeParams => ({
+  threshold,
+  knee,
+  ratio,
+});
 
 const workletReadyByContext = new WeakMap<AudioContext, Promise<void>>();
 
@@ -128,6 +134,7 @@ export const createTabAudioGraph = (
     targetLevelDb: init.targetLevelDb,
     autoMakeup: params.autoMakeup,
     manualMakeupGainDb: params.manualMakeupGainDb,
+    curveShape: pickCurveShape(params),
   };
   const channelNode = new AudioWorkletNode(ctx, TAB_CHANNEL_PROCESSOR_NAME, {
     numberOfInputs: 2,
@@ -173,9 +180,10 @@ export const applyCompressorParams = (
     smoothing,
   );
   postTabChannelCommand(graph, {
-    type: 'set-makeup',
+    type: 'set-compressor',
     autoMakeup: params.autoMakeup,
     manualMakeupGainDb: params.manualMakeupGainDb,
+    curveShape: pickCurveShape(params),
   });
 };
 

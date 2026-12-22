@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { computeOutputDb, type CurveShapeParams } from './compressor-curve';
 import { dbToLinear, linearToDb, meanSquareToDb } from './level-math';
 import {
   measureMultiChannelStats,
@@ -11,6 +12,9 @@ import {
 const SAMPLE_RATE = 48_000;
 const QUANTUM = 128;
 
+// 音量を変えない圧縮カーブ。圧縮カーブを使わないテストで使う
+const NO_COMPRESSION: CurveShapeParams = { threshold: 0, knee: 0, ratio: 1 };
+
 const createChannelOptions = (
   overrides: Partial<TabChannelProcessorOptions> = {},
 ): TabChannelProcessorOptions => ({
@@ -20,6 +24,7 @@ const createChannelOptions = (
   targetLevelDb: -24,
   autoMakeup: false,
   manualMakeupGainDb: 0,
+  curveShape: NO_COMPRESSION,
   ...overrides,
 });
 
@@ -414,19 +419,19 @@ describe('TabChannelCore: タブごとのコンプレッサーを通した後の
     expect(Math.abs((lastSnapshot?.mixerAutoDb ?? Number.NaN) - (-10))).toBeLessThan(0.1);
   });
 
-  it('set-makeup コマンドで、手動 Makeup と自動 Makeup を切り替える', () => {
+  it('set-compressor コマンドで、手動 Makeup と自動 Makeup を切り替える', () => {
     const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ autoBalance: false }));
     expect(feedChannelSeconds(core, 1, -20).lastSnapshot?.autoMakeupDb).toBeNull();
 
-    core.handleCommand({ type: 'set-makeup', autoMakeup: false, manualMakeupGainDb: 6 });
+    core.handleCommand({ type: 'set-compressor', autoMakeup: false, manualMakeupGainDb: 6, curveShape: NO_COMPRESSION });
     expect(outputLevelDb(feedChannelSeconds(core, 3, -20).lastOutput)).toBeCloseTo(-14, 1);
 
-    core.handleCommand({ type: 'set-makeup', autoMakeup: true, manualMakeupGainDb: 0 });
+    core.handleCommand({ type: 'set-compressor', autoMakeup: true, manualMakeupGainDb: 0, curveShape: NO_COMPRESSION });
     const { lastSnapshot, lastOutput } = feedChannelSeconds(core, 14, -20, { compressedDb: -25 });
     expect(lastSnapshot?.autoMakeupDb).toBeCloseTo(5, 1);
     expect(outputLevelDb(lastOutput)).toBeCloseTo(-20, 1);
 
-    core.handleCommand({ type: 'set-makeup', autoMakeup: false, manualMakeupGainDb: 0 });
+    core.handleCommand({ type: 'set-compressor', autoMakeup: false, manualMakeupGainDb: 0, curveShape: NO_COMPRESSION });
     expect(feedChannelSeconds(core, 1, -20).lastSnapshot?.autoMakeupDb).toBeNull();
   });
 
@@ -454,5 +459,109 @@ describe('TabChannelCore: タブごとのコンプレッサーを通した後の
     expect(latest?.inPeakDb).toBeCloseTo(-30, 1);
     expect(latest?.outRmsDb).toBeCloseTo(-36, 1);
     expect(latest?.outPeakDb).toBeCloseTo(-36, 1);
+  });
+});
+
+describe('TabChannelCore: 再生中にコンプレッサーの設定を変えたとき', () => {
+  const WEAK_CURVE: CurveShapeParams = { threshold: -10, knee: 10, ratio: 2 };
+  const STRONG_CURVE: CurveShapeParams = { threshold: -32, knee: 10, ratio: 12 };
+  const TARGET_LEVEL_DB = -24;
+
+  // sourceDb の音を、カーブ curveShape のコンプレッサーに通したときの音量で seconds 秒流す
+  const feedCompressed = (
+    core: TabChannelCore,
+    seconds: number,
+    sourceDb: number,
+    curveShape: CurveShapeParams,
+  ): ChannelFeedResult =>
+    feedChannelSeconds(core, seconds, sourceDb, {
+      compressedDb: computeOutputDb(sourceDb, curveShape),
+    });
+
+  const setCurve = (core: TabChannelCore, curveShape: CurveShapeParams): void => {
+    core.handleCommand({
+      type: 'set-compressor',
+      autoMakeup: false,
+      manualMakeupGainDb: 0,
+      curveShape,
+    });
+  };
+
+  const maxOutputDb = (snapshots: readonly TabChannelWorkletSnapshot[]): number =>
+    Math.max(...snapshots.map((snapshot) => snapshot.outRmsDb));
+
+  it('圧縮を強めて圧縮後の音量が 5 dB を超えて下がっても、1.5 秒後には目標の 1 dB 以内に戻る', () => {
+    const sourceDb = -14;
+    expect(
+      computeOutputDb(sourceDb, WEAK_CURVE) - computeOutputDb(sourceDb, STRONG_CURVE),
+    ).toBeGreaterThan(6);
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ curveShape: WEAK_CURVE }));
+    feedCompressed(core, 5, sourceDb, WEAK_CURVE);
+
+    setCurve(core, STRONG_CURVE);
+    const { lastOutput } = feedCompressed(core, 1.5, sourceDb, STRONG_CURVE);
+    expect(Math.abs(outputLevelDb(lastOutput) - TARGET_LEVEL_DB)).toBeLessThan(1);
+  });
+
+  it('圧縮を弱めて圧縮後の音量が 5 dB を超えて上がっても、0.3 秒後から目標を 1 dB 以上は上回らない', () => {
+    const sourceDb = -14;
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ curveShape: STRONG_CURVE }));
+    feedCompressed(core, 12, sourceDb, STRONG_CURVE);
+
+    setCurve(core, WEAK_CURVE);
+    feedCompressed(core, 0.3, sourceDb, WEAK_CURVE);
+    const { snapshots, lastOutput } = feedCompressed(core, 15, sourceDb, WEAK_CURVE);
+    expect(maxOutputDb(snapshots)).toBeLessThan(TARGET_LEVEL_DB + 1);
+    expect(Math.abs(outputLevelDb(lastOutput) - TARGET_LEVEL_DB)).toBeLessThan(1);
+  });
+
+  it('悲鳴の途中で圧縮を強めても、悲鳴の後 1.5 秒以内に目標の 1 dB 以内に戻る', () => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ curveShape: WEAK_CURVE }));
+    feedCompressed(core, 8, -22, WEAK_CURVE);
+    feedCompressed(core, 1, -2, WEAK_CURVE);
+
+    setCurve(core, STRONG_CURVE);
+    feedCompressed(core, 1, -2, STRONG_CURVE);
+    const { lastOutput } = feedCompressed(core, 1.5, -22, STRONG_CURVE);
+    const reachableDb = Math.min(TARGET_LEVEL_DB, computeOutputDb(-22, STRONG_CURVE) + 6);
+    expect(Math.abs(outputLevelDb(lastOutput) - reachableDb)).toBeLessThan(1);
+  });
+
+  it('自動 Makeup を ON から OFF にしても、1.5 秒後には目標の 1 dB 以内に戻る', () => {
+    const options = { autoMakeup: true, manualMakeupGainDb: 0, curveShape: NO_COMPRESSION };
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions(options));
+    const settled = feedChannelSeconds(core, 14, -14, { compressedDb: -24 });
+    expect(settled.lastSnapshot?.autoMakeupDb).toBeCloseTo(10, 1);
+    expect(outputLevelDb(settled.lastOutput)).toBeCloseTo(TARGET_LEVEL_DB, 1);
+
+    core.handleCommand({ type: 'set-compressor', ...options, autoMakeup: false });
+    const { lastOutput } = feedChannelSeconds(core, 1.5, -14, { compressedDb: -24 });
+    expect(Math.abs(outputLevelDb(lastOutput) - TARGET_LEVEL_DB)).toBeLessThan(1);
+  });
+
+  it('自動 Makeup が収束するまでの間も、出力は目標を 1 dB 以上は上回らない', () => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ autoMakeup: true }));
+    feedChannelSeconds(core, 0.3, -14, { compressedDb: -24 });
+    const { snapshots } = feedChannelSeconds(core, 14, -14, { compressedDb: -24 });
+    expect(maxOutputDb(snapshots)).toBeLessThan(TARGET_LEVEL_DB + 1);
+  });
+
+  it('カーブが同じ通知を 30 ms ごとに送り続けても、出力は変わらない', () => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions());
+    const before = outputLevelDb(feedChannelSeconds(core, 8, -30).lastOutput);
+    expect(before).toBeCloseTo(TARGET_LEVEL_DB, 1);
+
+    for (let count = 0; count < 33; count += 1) {
+      setCurve(core, NO_COMPRESSION);
+      const { lastOutput } = feedChannelSeconds(core, 0.03, -30);
+      expect(outputLevelDb(lastOutput)).toBeCloseTo(before, 2);
+    }
+  });
+
+  it('設定を変えずに音源が静かになったときは、これまでどおり補正を上げるまで保留する', () => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions());
+    feedChannelSeconds(core, 5, -20);
+    const { lastSnapshot } = feedChannelSeconds(core, 9, -32);
+    expect(lastSnapshot?.mixerAutoDb).toBeLessThan(-3);
   });
 });

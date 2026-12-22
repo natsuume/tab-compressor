@@ -1,4 +1,5 @@
 import { INITIAL_AUTO_MAKEUP_STATE, stepAutoMakeup, type AutoMakeupState } from './auto-makeup';
+import { computeOutputDb, type CurveShapeParams } from './compressor-curve';
 import {
   COMPRESSOR_PRE_DELAY_SEC,
   DB_FLOOR,
@@ -12,12 +13,15 @@ import {
 import { dbToLinear, linearToDb, meanSquareToDb } from './level-math';
 import { stepRiseHoldSec, stepTabActivity } from './mixer-activity';
 import {
+  compensateLevelsBeforeRise,
+  compensateLevelShift,
   computeChannelLinearGain,
   computeMultiTabAllocationTargetDb,
-  estimateBalanceLevelDb,
   INITIAL_TAB_LOUDNESS_STATE,
   isTabSounding,
+  measureBalanceLevelDb,
   MIXER_CONFIG,
+  shiftLoudnessForCurveChange,
   stepAutoBalanceGain,
   stepEffectiveOtherWeightSquare,
   stepTabLoudness,
@@ -39,11 +43,18 @@ export type TabChannelProcessorOptions = {
   autoMakeup: boolean;
   // 手動 Makeup (dB)。ミキサーが揃える音量には含めず、揃えた後の音量に加算する
   manualMakeupGainDb: number;
+  // このタブのコンプレッサーの圧縮カーブ。カーブを変えたときに、圧縮後の音量の変化を計算するために使う
+  curveShape: CurveShapeParams;
 };
 
 export type TabChannelWorkletCommand =
   | { type: 'set-ratio'; ratioPercent: number }
-  | { type: 'set-makeup'; autoMakeup: boolean; manualMakeupGainDb: number }
+  | {
+    type: 'set-compressor';
+    autoMakeup: boolean;
+    manualMakeupGainDb: number;
+    curveShape: CurveShapeParams;
+  }
   | { type: 'set-mixer-settings'; autoBalance: boolean; targetLevelDb: number }
   | { type: 'reset-mixer' }
   | { type: 'dispose' };
@@ -214,7 +225,9 @@ export class MixerChannelGroup {
 // Makeup (手動 + 自動)・ミキサーの自動補正・比率の配分を掛けて、全タブの合算へ渡す。
 // - 音が出ているか (ゲート・完全な無音・初期音量の確定) は、圧縮前の音量で判定する。圧縮後の音は
 //   Makeup で小さい音も持ち上がるため
-// - 揃える音量は、圧縮後の音量 + 自動 Makeup とする (estimateBalanceLevelDb)
+// - 揃える音量は、圧縮後の音量 + 自動 Makeup とする。平均するのは圧縮後の音量だけで、自動 Makeup は後から足す
+// - コンプレッサーの設定の変更と自動 Makeup による音量の変化は、大きさがわかっているので自動補正ですぐに
+//   打ち消す。音源の音量の変化とみなすと、下がったときに 10 秒以上小さく鳴り続けるため
 // - コンプレッサーの先読み遅延の分だけ、圧縮前の窓を遅らせて圧縮後の窓と時間の位置を揃える。揃えないと、
 //   鳴り始めにまだ無音を含む圧縮後の窓で、初期音量を実際より低く確定してしまう
 export class TabChannelCore {
@@ -235,6 +248,7 @@ export class TabChannelCore {
   private targetLevelDb: number;
   private autoMakeup: boolean;
   private manualMakeupGainDb: number;
+  private curveShape: CurveShapeParams;
 
   private autoMakeupState: AutoMakeupState = INITIAL_AUTO_MAKEUP_STATE;
   private loudnessState: TabLoudnessState = INITIAL_TAB_LOUDNESS_STATE;
@@ -281,6 +295,7 @@ export class TabChannelCore {
     this.targetLevelDb = options.targetLevelDb;
     this.autoMakeup = options.autoMakeup;
     this.manualMakeupGainDb = options.manualMakeupGainDb;
+    this.curveShape = options.curveShape;
     const initialWeight = ratioPercentToWeight(options.ratioPercent);
     this.currentLinearGain = Math.min(1, initialWeight) * dbToLinear(options.manualMakeupGainDb);
     this.group.updateChannel(this.tabId, initialWeight, false);
@@ -312,12 +327,13 @@ export class TabChannelCore {
         }
         break;
       }
-      case 'set-makeup': {
+      case 'set-compressor': {
         if (this.autoMakeup !== command.autoMakeup) {
-          this.autoMakeupState = INITIAL_AUTO_MAKEUP_STATE;
+          this.setAutoMakeupState(INITIAL_AUTO_MAKEUP_STATE);
         }
         this.autoMakeup = command.autoMakeup;
         this.manualMakeupGainDb = command.manualMakeupGainDb;
+        this.setCurveShape(command.curveShape);
         break;
       }
       case 'reset-mixer': {
@@ -338,6 +354,37 @@ export class TabChannelCore {
         break;
       }
     }
+  }
+
+  // 自動 Makeup の状態を更新し、ゲインが変わった分を自動補正で打ち消す。
+  private setAutoMakeupState(next: AutoMakeupState): void {
+    const levelShiftDb = next.gainDb - this.autoMakeupState.gainDb;
+    this.autoMakeupState = next;
+    this.autoBalanceGainDb = compensateLevelShift(this.autoBalanceGainDb, levelShiftDb);
+    this.loudnessState = compensateLevelsBeforeRise(this.loudnessState, levelShiftDb);
+  }
+
+  // 圧縮カーブを更新し、圧縮後の音量が変わる分を、計測済みの音量と自動補正に反映する。
+  // カーブが同じなら (スライダーで Makeup だけを動かしたときなど) 何も変えない。
+  private setCurveShape(next: CurveShapeParams): void {
+    const previous = this.curveShape;
+    this.curveShape = next;
+    const { inputLoudnessDb } = this.loudnessState;
+    if (
+      inputLoudnessDb === null
+      || (previous.threshold === next.threshold
+        && previous.knee === next.knee
+        && previous.ratio === next.ratio)
+    ) {
+      return;
+    }
+    const levelShiftAt = (inputDb: number): number =>
+      computeOutputDb(inputDb, next) - computeOutputDb(inputDb, previous);
+    this.loudnessState = shiftLoudnessForCurveChange(this.loudnessState, levelShiftAt);
+    this.autoBalanceGainDb = compensateLevelShift(
+      this.autoBalanceGainDb,
+      levelShiftAt(inputLoudnessDb),
+    );
   }
 
   // compressedChannels は、このタブのコンプレッサーを通り、静的補正 (Chrome の内部メイクアップの打ち消し) を
@@ -365,11 +412,13 @@ export class TabChannelCore {
     const compressedMeanSquare = this.compressedEnergyRing.average() ?? 0;
     const sourceDb = meanSquareToDb(sourceMeanSquare);
     if (this.autoMakeup) {
-      this.autoMakeupState = stepAutoMakeup(this.autoMakeupState, {
-        inputMeanSquare: sourceMeanSquare,
-        compressedMeanSquare,
-        dtSec,
-      });
+      this.setAutoMakeupState(
+        stepAutoMakeup(this.autoMakeupState, {
+          inputMeanSquare: sourceMeanSquare,
+          compressedMeanSquare,
+          dtSec,
+        }),
+      );
     }
     const autoMakeupDb = this.autoMakeup ? this.autoMakeupState.gainDb : null;
 
@@ -391,9 +440,7 @@ export class TabChannelCore {
     // 挟み続ける断続的な音でも確定できる。
     const onsetReady =
       this.loudnessState.loudnessDb !== null || this.windowAboveGateBlocks >= this.windowBlocks;
-    const balanceLevelDb = onsetReady
-      ? estimateBalanceLevelDb({ compressedMeanSquare, autoMakeupDb })
-      : null;
+    const balanceLevelDb = onsetReady ? measureBalanceLevelDb(compressedMeanSquare) : null;
     this.loudnessState = stepTabLoudness(this.loudnessState, {
       inputDb: onsetReady ? sourceDb : DB_FLOOR,
       balanceLevelDb,
@@ -424,9 +471,10 @@ export class TabChannelCore {
     this.allocationGainDb = computeMultiTabAllocationTargetDb(weight, this.effectiveOtherWeightSq);
 
     if (this.autoBalance) {
+      const { loudnessDb } = this.loudnessState;
       this.autoBalanceGainDb = stepAutoBalanceGain({
         gainDb: this.autoBalanceGainDb,
-        loudnessDb: this.loudnessState.loudnessDb,
+        loudnessDb: loudnessDb === null ? null : loudnessDb + (autoMakeupDb ?? 0),
         sounding,
         targetLevelDb: this.targetLevelDb,
         dtSec,
