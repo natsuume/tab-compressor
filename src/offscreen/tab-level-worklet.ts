@@ -1,3 +1,4 @@
+import { createKWeightedMeter } from '@/shared/k-weighting';
 import {
   MixerChannelGroup,
   TAB_CHANNEL_PROCESSOR_NAME,
@@ -44,7 +45,12 @@ class TabChannelWorkletProcessor extends AudioWorkletProcessor {
   constructor(options?: AudioWorkletNodeOptions) {
     super(options);
     const rawOptions = (options?.processorOptions ?? DEFAULT_CHANNEL_OPTIONS) as TabChannelProcessorOptions;
-    this.core = new TabChannelCore(sampleRate, rawOptions, sharedChannelGroup);
+    this.core = new TabChannelCore(
+      sampleRate,
+      rawOptions,
+      sharedChannelGroup,
+      createKWeightedMeter(sampleRate),
+    );
     this.port.onmessage = (event: MessageEvent<TabChannelWorkletCommand>): void => {
       this.core.handleCommand(event.data);
     };
