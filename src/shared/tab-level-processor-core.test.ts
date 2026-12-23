@@ -119,10 +119,10 @@ describe('TabChannelCore & MixerChannelGroup', () => {
     expect(latest?.mixerAutoDb).toBeNull();
   });
 
-  it('音量が 10 dB 大きくなったとき、サンプル出力のレベルが 1.2 秒以内に目標の 1 dB 以内まで抑えられる', () => {
+  it('音量が 10 dB 大きくなったとき、サンプル出力のレベルが 4 秒以内に目標の 1 dB 以内まで抑えられる', () => {
     const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ targetLevelDb: -24 }));
     feedChannelSeconds(core, 1, -24);
-    const { lastOutput } = feedChannelSeconds(core, 1.2, -14);
+    const { lastOutput } = feedChannelSeconds(core, 4, -14);
     const outStats = measureMultiChannelStats(lastOutput);
     const outDb = meanSquareToDb(outStats.meanSquare);
     expect(outDb).toBeLessThanOrEqual(-23);
@@ -161,18 +161,13 @@ describe('TabChannelCore & MixerChannelGroup', () => {
     expect(latest?.mixerAutoDb).toBeLessThan(-4);
   });
 
-  it('1 秒の悲鳴 (+20 dB) の間はしっかり抑え、1.5 秒以内に元の目標の 1 dB 以内に滑らかに復帰する', () => {
+  it('補正を +6 dB まで上げた静かなタブで 1 秒の悲鳴 (+20 dB) が鳴っても、終わった 4 秒後には目標の 1 dB 以内に戻る', () => {
     const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ targetLevelDb: -24 }));
     // -30 dBFS の静かなタブを安定させる (+6 dB の補正まで到達させる: 1 dB/秒なので 7 秒流す)
     feedChannelSeconds(core, 7, -30);
-    // 1 秒間の悲鳴 (-10 dBFS)
-    const { lastOutput: duringScream } = feedChannelSeconds(core, 1, -10);
-    expect(meanSquareToDb(measureMultiChannelStats(duringScream).meanSquare)).toBeLessThan(-21.5);
-
-    // 元の -30 dBFS に戻ってから 1.5 秒後には、+6 dB の補正 (出力 -24 dBFS) の 1 dB 以内に戻っている
-    const { lastOutput: recovered } = feedChannelSeconds(core, 1.5, -30);
-    const recoveredDb = meanSquareToDb(measureMultiChannelStats(recovered).meanSquare);
-    expect(Math.abs(recoveredDb - (-24))).toBeLessThan(1);
+    feedChannelSeconds(core, 1, -10);
+    const { lastOutput } = feedChannelSeconds(core, 4, -30);
+    expect(Math.abs(outputLevelDb(lastOutput) - (-24))).toBeLessThan(1);
   });
 
   it('微弱なノイズ床 (-80 dBFS) の後に発話 (-18 dBFS) と BGM の谷 (-45 dBFS) が繰り返しても、発振せず安定する', () => {
@@ -420,7 +415,7 @@ describe('TabChannelCore: タブごとのコンプレッサーを通した後の
     expect(Math.abs((lastSnapshot?.mixerAutoDb ?? Number.NaN) - (-10))).toBeLessThan(0.1);
   });
 
-  it.each([0.1, 0.5, 1])('Attack が遅く、圧縮が掛かりきるまで %f 秒かかっても、3 秒後には目標の 1 dB 以内で鳴る', (attackSec) => {
+  it.each([0.1, 0.5, 1])('Attack が遅く、圧縮が掛かりきるまで %f 秒かかっても、12 秒後には目標の 1 dB 以内で鳴る', (attackSec) => {
     const curveShape: CurveShapeParams = { threshold: -40, knee: 10, ratio: 12 };
     const targetLevelDb = -34;
     const core = new TabChannelCore(
@@ -436,7 +431,7 @@ describe('TabChannelCore: タブごとのコンプレッサーを通した後の
       const compressedDb = sourceDb + ((settledDb - sourceDb) * step) / stepCount;
       feedChannelSeconds(core, attackSec / stepCount, sourceDb, { compressedDb });
     }
-    const { lastOutput } = feedChannelSeconds(core, 3 - attackSec, sourceDb, {
+    const { lastOutput } = feedChannelSeconds(core, 12 - attackSec, sourceDb, {
       compressedDb: settledDb,
     });
     const reachableDb = Math.min(targetLevelDb, settledDb + 6);
@@ -616,7 +611,8 @@ describe('TabChannelCore: タブごとのコンプレッサーを通した後の
       manualMakeupGainDb: 0,
       curveShape,
     });
-    feedChannelSeconds(core, 1.5, -14, { compressedDb: -20 });
+    // 大きすぎる分は、下げる向きの速さの上限 (1 秒に 3 dB) で下がる
+    feedChannelSeconds(core, 5, -14, { compressedDb: -20 });
     const { snapshots } = feedChannelSeconds(core, 4, -14, { compressedDb: -20 });
     expect(Math.max(...snapshots.map((snapshot) => snapshot.outRmsDb))).toBeLessThan(-24 + 1);
   });
@@ -718,14 +714,14 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
     expect(Math.abs(outputLevelDb(lastOutput) - TARGET_LEVEL_DB)).toBeLessThan(1);
   });
 
-  it('悲鳴の途中で圧縮を強めても、悲鳴の後 1.5 秒以内に目標の 1 dB 以内に戻る', () => {
+  it('悲鳴の途中で圧縮を強めても、悲鳴の後 3 秒以内に目標の 1 dB 以内に戻る', () => {
     const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ curveShape: WEAK_CURVE }));
     feedCompressed(core, 8, -22, WEAK_CURVE);
     feedCompressed(core, 1, -2, WEAK_CURVE);
 
     setCurve(core, STRONG_CURVE);
     feedCompressed(core, 1, -2, STRONG_CURVE);
-    const { lastOutput } = feedCompressed(core, 1.5, -22, STRONG_CURVE);
+    const { lastOutput } = feedCompressed(core, 3, -22, STRONG_CURVE);
     const reachableDb = Math.min(TARGET_LEVEL_DB, computeOutputDb(-22, STRONG_CURVE) + 6);
     expect(Math.abs(outputLevelDb(lastOutput) - reachableDb)).toBeLessThan(1);
   });
@@ -946,7 +942,7 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
     feedCompressed(core, 1, -2, MAKEUP_CURVE);
     setCurve(core, NO_COMPRESSION);
     feedCompressed(core, 0.5, -2, NO_COMPRESSION);
-    const { lastOutput } = feedCompressed(core, 1.5, -24, NO_COMPRESSION);
+    const { lastOutput } = feedCompressed(core, 3, -24, NO_COMPRESSION);
     expect(Math.abs(outputLevelDb(lastOutput) - TARGET_LEVEL_DB)).toBeLessThan(1);
   });
 

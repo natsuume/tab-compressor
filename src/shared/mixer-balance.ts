@@ -6,8 +6,10 @@ import { ratioPercentToWeight } from './tab-mixer';
 // 自動補正はそのタブの音量と目標の音量だけで決め、他のタブの音量・一時停止・タブの増減には依らない。
 // 他のタブの音量から基準を決めると (以前の版は音が出ているタブの中央値)、1 つのタブが大きくなったり
 // 一時停止したりしただけで、音量が変わっていないタブの補正まで上がるため。
-// 自動補正は、下げる向きにはすぐに付いていき、上げる向きは 1 秒あたり autoGainRiseDbPerSec までに抑える
-// (stepAutoBalanceGain)。音が出ていないタブは正の補正だけを 0 dB に戻す。
+// 自動補正は、下げる向きは 1 秒あたり autoGainFallDbPerSec、上げる向きは autoGainRiseDbPerSec までの速さで動かす
+// (stepAutoBalanceGain)。悲鳴などの急に大きくなった音はタブごとのコンプレッサーが抑えるので、ミキサーは
+// 音量の変化が耳につかない速さで揃える。鳴り始めだけは、すぐに目標に合わせる。
+// 音が出ていないタブは正の補正だけを 0 dB に戻す。
 // 各タブのミキサーゲイン = 自動補正 (自動追従 ON のとき) + 比率による配分。
 // 自動追従 OFF のときは比率による配分だけが掛かる。
 // 揃える音量 (バランス基準の音量) には手動 Makeup を含めない。手動 Makeup は自動 Makeup と同じく
@@ -37,10 +39,10 @@ import { ratioPercentToWeight } from './tab-mixer';
 // 音が出ているとみなす時間 (soundingHoldSec) を超えて無音が続いたら、追従モードと保留をやめ、速い平均と
 // 直近の音量を遅い平均の値に戻す。一時停止の前の状態を、再開した後に持ち越さないため。大きい場面で
 // 一時停止したときに速い平均を残すと、元の音量で再開しても大きくなる向きの追従モードに入ってしまう。
-// 大きくなる向きの追従モードに入ったときは、その直前の 2 つの遅い平均と自動補正を覚える (levelsBeforeRise)。
-// 悲鳴などの短い大きな音が終わり、音量が覚えた値の近くまで戻ったら、遅い平均と自動補正を覚えた値に戻す。
-// 戻さないと、大きな音に合わせて上げた遅い平均が小さくなる向きの保留 (10 秒) で据え置かれ、自動補正も
-// 上げる向きの速さの上限でしか戻らないため、大きな音の後に 15 秒以上小さく鳴り続ける。
+// 大きくなる向きの追従モードに入ったときは、その直前の 2 つの遅い平均を覚える (levelsBeforeRise)。
+// 悲鳴などの短い大きな音が終わり、音量が覚えた値の近くまで戻ったら、遅い平均を覚えた値に戻す。
+// 戻さないと、大きな音に合わせて上げた遅い平均が小さくなる向きの保留 (10 秒) で据え置かれ、大きな音の後も
+// 自動補正が下がり続けるため。自動補正は、戻した平均に向けて上げる向きの速さの上限で上げる。
 // 覚えた値は、覚えてから levelsBeforeRiseMemorySec (10 秒) で捨てる。それまでは新しく覚えず、戻し終えた後に
 // 再び大きくなったときは、10 秒の数え方は続けたまま、その直前の値で覚え直す。
 // 大きい音源が短い間隔で元の音量に戻ることを繰り返す場合に、戻すたびに補正を上げ下げし続けないため。
@@ -134,8 +136,6 @@ export type LevelsBeforeRise = {
   loudnessDb: number;
   // 入力の音量 (dB) の遅い平均
   inputLoudnessDb: number;
-  // 自動補正 (dB)
-  autoBalanceGainDb: number;
   // 覚えてからの経過秒
   elapsedSec: number;
   // 覚えてから、音量が覚えた値より大きかった秒数 (isRaisedAboveLevelsBeforeRise)
@@ -183,9 +183,6 @@ export type TabLoudnessState = {
   // 次に大きくなる向きの追従モードに入ったときを元の音量への戻りとして扱う残り秒数 (silenceDtSec で減らす)。
   // 0 より大きい間は levelsBeforeRise を覚えない。大きくなる向きの追従モードに入ったら 0 に戻す
   louderReturnSec: number;
-  // この更新で遅い平均を levelsBeforeRise の値に戻したときの、戻す先の自動補正 (dB)。戻していなければ null。
-  // 呼び出し側は stepAutoBalanceGain に渡す
-  revertToGainDb: number | null;
 };
 
 // 未計測のタブは、一度も音が出ていない (経過秒が無限大) ものとして扱う。
@@ -204,7 +201,6 @@ export const INITIAL_TAB_LOUDNESS_STATE: TabLoudnessState = {
   nextRiseIsReturn: false,
   sinceRiseSec: Number.POSITIVE_INFINITY,
   louderReturnSec: 0,
-  revertToGainDb: null,
 };
 
 export type TabLoudnessMeasurement = {
@@ -218,12 +214,10 @@ export type TabLoudnessMeasurement = {
   // 呼び出し側は dtSec より大きい上限で抑えた実際の経過秒を渡す。タイマーが間引かれて tick の間隔が
   // 空いたときも、無音や保留が続いた時間を実際の時間に近い値で数えるため
   silenceDtSec?: number;
-  // 前回の tick までの自動補正 (dB)。大きくなる向きの追従モードに入るときに、戻す先の補正として覚える
-  autoBalanceGainDb: number;
 };
 
 // 計測値 1 ブロック分でタブの音量の状態を更新し、新しい状態オブジェクトを返す (引数は変更しない)。
-// どの場合も elapsedSec に dtSec、sinceRiseSec に silenceDtSec を足し、revertToGainDb を null にし、
+// どの場合も elapsedSec に dtSec、sinceRiseSec に silenceDtSec を足し、
 // ageLevelsBeforeRise で覚えた値 (levelsBeforeRise) の経過秒を進める。louderReturnSec は、discardedAsLouder なら
 // config.levelsBeforeRiseMemorySec にし、そうでなければ silenceDtSec だけ減らす (0 未満にはしない)。
 // そのうえで上から順に判定する。
@@ -231,16 +225,14 @@ export type TabLoudnessMeasurement = {
 // 2. inputDb が config.gateDb 未満なら、silentSec に silenceDtSec (省略時は dtSec) を足す。足した後の silentSec が
 //    config.soundingHoldSec を超えたら catchUpDirection を null、dropPendingSec を 0 に戻し、
 //    fastLoudnessDb と recentLoudnessDb を loudnessDb、fastInputLoudnessDb と recentInputLoudnessDb を
-//    inputLoudnessDb の値にする。覚えた値の自動補正は正の分を 0 dB に戻す (一時停止の後は正の補正を
-//    0 dB から上げ直す stepAutoBalanceGain に合わせる)。それ以外のフィールドは据え置く
+//    inputLoudnessDb の値にする。それ以外のフィールドは据え置く
 // 3. balanceLevelDb が null なら、それ以外のフィールドは据え置く
 // 4. それ以外は次の順に更新し、silentSec を 0 に戻す
 //    a. 2 つの速い平均を config.fastLoudnessTimeConstantSec で、2 つの直近の音量を
 //       config.recentLoudnessTimeConstantSec で更新する。fastLoudnessDb と recentLoudnessDb は
 //       balanceLevelDb、fastInputLoudnessDb と recentInputLoudnessDb は inputDb の平均
 //    b. revertToLevelsBeforeRise で、大きな音が終わって音量が戻ったかを判定する。戻っていれば、2 つの
-//       遅い平均を覚えた値に戻し、追従モードと保留をやめた状態を以降の判定に使い、revertToGainDb に
-//       覚えた自動補正を入れる
+//       遅い平均を覚えた値に戻し、追従モードと保留をやめた状態を以降の判定に使う
 //    c. decideCatchUp で catchUpDirection と dropPendingSec を決める (b の後の状態、更新後の速い平均と
 //       直近の音量、保留の秒数に足す silenceDtSec を渡す)
 //    d. rememberLevelsBeforeRise で、大きくなる向きの追従モードに入る直前の値を覚え、
@@ -253,7 +245,7 @@ export const stepTabLoudness = (
   measurement: TabLoudnessMeasurement,
   config: MixerConfig = MIXER_CONFIG,
 ): TabLoudnessState => {
-  const { inputDb, balanceLevelDb, dtSec, silenceDtSec = dtSec, autoBalanceGainDb } = measurement;
+  const { inputDb, balanceLevelDb, dtSec, silenceDtSec = dtSec } = measurement;
   const elapsedSec = state.elapsedSec + dtSec;
   const { levelsBeforeRise, discardedAsLouder } = ageLevelsBeforeRise(state, silenceDtSec, config);
   const carried = {
@@ -264,7 +256,6 @@ export const stepTabLoudness = (
     louderReturnSec: discardedAsLouder
       ? config.levelsBeforeRiseMemorySec
       : Math.max(0, state.louderReturnSec - silenceDtSec),
-    revertToGainDb: null,
   };
   if (elapsedSec < config.warmupSec) {
     return carried;
@@ -284,11 +275,7 @@ export const stepTabLoudness = (
         levelsBeforeRise:
           levelsBeforeRise === null
             ? null
-            : {
-              ...levelsBeforeRise,
-              returnHoldSec: 0,
-              autoBalanceGainDb: Math.min(levelsBeforeRise.autoBalanceGainDb, 0),
-            },
+            : { ...levelsBeforeRise, returnHoldSec: 0 },
       };
     }
     return { ...carried, silentSec };
@@ -324,16 +311,15 @@ export const stepTabLoudness = (
   );
   const levels = { fastLoudnessDb, fastInputLoudnessDb, recentLoudnessDb, recentInputLoudnessDb };
   const current = { ...state, levelsBeforeRise, louderReturnSec: carried.louderReturnSec };
-  const revertStep = stepRevertToLevelsBeforeRise(
+  const base = stepRevertToLevelsBeforeRise(
     current,
     levels,
     { inputDb, balanceLevelDb },
     silenceDtSec,
     config,
   );
-  const base = revertStep.state;
   const { catchUpDirection, dropPendingSec } = decideCatchUp(base, levels, silenceDtSec, config);
-  const remembered = rememberLevelsBeforeRise(base, catchUpDirection, autoBalanceGainDb, config);
+  const remembered = rememberLevelsBeforeRise(base, catchUpDirection, config);
   const next = {
     ...levels,
     catchUpDirection,
@@ -348,7 +334,6 @@ export const stepTabLoudness = (
       remembered.discardedAsRapidRepeat,
       config,
     ),
-    revertToGainDb: revertStep.reverted ? (levelsBeforeRise?.autoBalanceGainDb ?? null) : null,
   };
   if (dropPendingSec > 0) {
     return { ...next, loudnessDb: base.loudnessDb, inputLoudnessDb: base.inputLoudnessDb };
@@ -459,11 +444,6 @@ const hasReturnedToLevelBeforeRise = (
   config: MixerConfig,
 ): boolean => fastDb <= beforeDb + Math.min(config.catchUpEnterDb, Math.max(0, slowDb - beforeDb) / 2);
 
-type RevertStepResult = {
-  state: TabLoudnessState;
-  reverted: boolean;
-};
-
 // stepTabLoudness の手順 4-b。悲鳴などの短い大きな音が終わって音量が戻ったかを判定する。
 // 速い平均と今回のブロックの両方が覚えた値の近くまで下がった状態が config.revertHoldSec 連続したら、
 // 2 つの遅い平均を覚えた値 (levelsBeforeRise) に戻し、追従モードと保留をやめた状態を返す。
@@ -474,7 +454,7 @@ const stepRevertToLevelsBeforeRise = (
   sample: { inputDb: number; balanceLevelDb: number },
   holdDtSec: number,
   config: MixerConfig,
-): RevertStepResult => {
+): TabLoudnessState => {
   const before = state.levelsBeforeRise;
   if (
     before === null
@@ -482,7 +462,7 @@ const stepRevertToLevelsBeforeRise = (
     || state.loudnessDb === null
     || state.inputLoudnessDb === null
   ) {
-    return { state, reverted: false };
+    return state;
   }
   const raised =
     state.loudnessDb - before.loudnessDb > config.catchUpExitDb
@@ -500,42 +480,33 @@ const stepRevertToLevelsBeforeRise = (
     && sample.inputDb <= before.inputLoudnessDb + config.catchUpEnterDb;
 
   if (!raised || !fastReturned || !sampleNearBefore) {
-    if (before.returnHoldSec === 0) return { state, reverted: false };
+    if (before.returnHoldSec === 0) return state;
     return {
-      state: {
-        ...state,
-        levelsBeforeRise: { ...before, returnHoldSec: 0 },
-      },
-      reverted: false,
+      ...state,
+      levelsBeforeRise: { ...before, returnHoldSec: 0 },
     };
   }
 
   const returnHoldSec = before.returnHoldSec + holdDtSec;
   if (returnHoldSec + 1e-9 < config.revertHoldSec) {
     return {
-      state: {
-        ...state,
-        levelsBeforeRise: { ...before, returnHoldSec },
-      },
-      reverted: false,
+      ...state,
+      levelsBeforeRise: { ...before, returnHoldSec },
     };
   }
 
   return {
-    state: {
-      ...state,
-      loudnessDb: Math.min(state.loudnessDb, before.loudnessDb),
-      inputLoudnessDb: Math.min(state.inputLoudnessDb, before.inputLoudnessDb),
-      catchUpDirection: null,
-      dropPendingSec: 0,
-      levelsBeforeRise: {
-        ...before,
-        returnHoldSec: 0,
-        sinceRevertSec: 0,
-        awaitingRevert: false,
-      },
+    ...state,
+    loudnessDb: Math.min(state.loudnessDb, before.loudnessDb),
+    inputLoudnessDb: Math.min(state.inputLoudnessDb, before.inputLoudnessDb),
+    catchUpDirection: null,
+    dropPendingSec: 0,
+    levelsBeforeRise: {
+      ...before,
+      returnHoldSec: 0,
+      sinceRevertSec: 0,
+      awaitingRevert: false,
     },
-    reverted: true,
   };
 };
 
@@ -552,7 +523,6 @@ type RememberLevelsResult = {
 const rememberLevelsBeforeRise = (
   state: TabLoudnessState,
   catchUpDirection: CatchUpDirection | null,
-  autoBalanceGainDb: number,
   config: MixerConfig,
 ): RememberLevelsResult => {
   const enteredRising = catchUpDirection === 'rising' && state.catchUpDirection !== 'rising';
@@ -577,7 +547,6 @@ const rememberLevelsBeforeRise = (
         ...state.levelsBeforeRise,
         loudnessDb: state.loudnessDb,
         inputLoudnessDb: state.inputLoudnessDb,
-        autoBalanceGainDb,
         returnHoldSec: 0,
         sinceRevertSec: 0,
         awaitingRevert: true,
@@ -589,7 +558,6 @@ const rememberLevelsBeforeRise = (
     levelsBeforeRise: {
       loudnessDb: state.loudnessDb,
       inputLoudnessDb: state.inputLoudnessDb,
-      autoBalanceGainDb,
       elapsedSec: 0,
       raisedSec: 0,
       returnHoldSec: 0,
@@ -727,6 +695,47 @@ export const isTabSounding = (
   config: MixerConfig = MIXER_CONFIG,
 ): boolean => state.loudnessDb !== null && state.silentSec <= config.soundingHoldSec;
 
+// 直近の音量が遅い平均より config.catchUpEnterDb を超えて小さいか。大きな音が終わっても、遅い平均を元の音量に
+// 戻すと判定するまでに 0.5 秒ほど掛かる。その間に自動補正を下げ続けないために使う。
+export const hasJustDropped = (
+  state: TabLoudnessState,
+  config: MixerConfig = MIXER_CONFIG,
+): boolean =>
+  state.loudnessDb !== null
+  && state.recentLoudnessDb !== null
+  && state.recentLoudnessDb < state.loudnessDb - config.catchUpEnterDb;
+
+// 圧縮前と圧縮後の音量 (dB) の平均
+export type LoudnessLevels = Pick<LevelsBeforeRise, 'loudnessDb' | 'inputLoudnessDb'>;
+
+// 大きな音に自動補正が追いついたとみなす、必要な補正との差 (dB)
+const GAIN_REACHED_TOLERANCE_DB = 1;
+// 大きくなる前の音量に自動補正がまだ合っているとみなす、必要な補正との差 (dB)。圧縮が強いと、大きな音と元の音の
+// 圧縮後の差が小さく、両方に合っているように見えることがある。そのときは元の音量への戻りを優先する
+const GAIN_NEAR_BEFORE_RISE_DB = 6;
+
+// 自動補正 autoBalanceGainDb が、いまどの音量に合わせた値かを返す。未計測なら null。
+// 自動補正は速さの上限までしか動かないので、大きな音の途中では、まだ大きくなる前の音量に合わせた値のことがある。
+// 大きくなる前の音量 (levelsBeforeRise) を覚えていて、必要な補正にまだ届いていないか、大きくなる前の音量にも
+// 合っていれば覚えた音量を、それ以外は遅い平均を返す。設定の変更による音量の変化を、補正が合っている音量で見積もるために使う。
+// targetBeforeMakeupDb は、平均した音量 (自動 Makeup を足す前) で表した目標の音量。
+export const levelsMatchingGain = (
+  state: TabLoudnessState,
+  autoBalanceGainDb: number,
+  targetBeforeMakeupDb: number,
+): LoudnessLevels | null => {
+  const { inputLoudnessDb, loudnessDb, levelsBeforeRise } = state;
+  if (inputLoudnessDb === null || loudnessDb === null) return null;
+  const average = { inputLoudnessDb, loudnessDb };
+  if (levelsBeforeRise?.awaitingRevert !== true) return average;
+  const distanceDb = (levels: LoudnessLevels): number =>
+    Math.abs(targetBeforeMakeupDb - levels.loudnessDb - autoBalanceGainDb);
+  const settledOnAverage =
+    distanceDb(average) < GAIN_REACHED_TOLERANCE_DB
+    && distanceDb(levelsBeforeRise) > GAIN_NEAR_BEFORE_RISE_DB;
+  return settledOnAverage ? average : levelsBeforeRise;
+};
+
 export type AutoBalanceGainInput = {
   // 前回の tick までの自動補正 (dB)
   gainDb: number;
@@ -738,14 +747,13 @@ export type AutoBalanceGainInput = {
   targetLevelDb: number;
   // 前回の tick からの経過秒
   dtSec: number;
-  // true なら上げる向きには進めない (下げる向きにはすぐ付いていく)。休止中のタブで音が戻った直後に使う
+  // true なら上げる向きには進めない (下げる向きには進める)。休止中のタブで音が戻った直後に使う
   // (shared/mixer-activity.ts の stepRiseHoldSec)。省略時は false
   riseHeld?: boolean;
-  // stepTabLoudness が遅い平均を大きくなる前の値に戻した tick の、戻す先の自動補正
-  // (TabLoudnessState.revertToGainDb)。戻していなければ null。省略時は null
-  revertToGainDb?: number | null;
   // true なら、下げる向きの速さの上限を掛けない。鳴り始めの音量合わせに使う。省略時は false
   aligning?: boolean;
+  // true なら下げる向きには進めない。大きな音が終わった直後に使う (hasJustDropped)。省略時は false
+  fallHeld?: boolean;
 };
 
 // タブ 1 つ分の自動補正を 1 tick 分進めた値 (dB) を返す。補正はそのタブの音量と目標の音量だけで決まり、
@@ -754,13 +762,11 @@ export type AutoBalanceGainInput = {
 //    負の補正は据え置く。一時停止の後に大きい音で再開したときに、据え置いた正の補正で大きすぎる音を
 //    出さないため
 // 2. 目標の補正 = clamp(targetLevelDb - loudnessDb, config.minAutoGainDb, config.maxAutoGainDb)
-// 3. 目標の補正が gainDb 以下なら、目標の補正をそのまま返す (下げる向きはすぐに付いていく)
-// 4. riseHeld が true なら、gainDb をそのまま返す (上げる向きには進めない。revertToGainDb があっても上げない)
-// 5. 戻す先の補正 = revertToGainDb が null なら gainDb、そうでなければ max(gainDb, min(目標の補正, revertToGainDb))
-//    (大きな音が終わって遅い平均を大きくなる前の値に戻した tick では、大きくなる前の補正まですぐに上げる。
-//    目標の補正は追い越さない)
-// 6. 戻す先の補正と、gainDb + config.autoGainRiseDbPerSec × dtSec と目標の補正のうち小さい方の、
-//    大きい方を返す (上げる向きは 1 秒あたり autoGainRiseDbPerSec までに抑え、目標の補正は追い越さない)
+// 3. 目標の補正が gainDb 以下なら、gainDb - config.autoGainFallDbPerSec × dtSec と目標の補正のうち大きい方を
+//    返す (下げる向きは 1 秒あたり autoGainFallDbPerSec までに抑え、目標の補正は追い越さない)。
+//    aligning が true なら目標の補正をそのまま返し、fallHeld が true なら gainDb をそのまま返す
+// 4. riseHeld が true なら、gainDb をそのまま返す (上げる向きには進めない)
+// 5. gainDb + config.autoGainRiseDbPerSec × dtSec と目標の補正のうち小さい方を返す
 // 状態を初期化した直後も、呼び出し側が gainDb を 0 にして渡すので、目標の補正が正なら 0 dB から
 // 上限の速さで上がっていく。
 export const stepAutoBalanceGain = (
@@ -774,7 +780,8 @@ export const stepAutoBalanceGain = (
     targetLevelDb,
     dtSec,
     riseHeld = false,
-    revertToGainDb = null,
+    aligning = false,
+    fallHeld = false,
   } = input;
   if (!sounding || loudnessDb === null) return Math.min(gainDb, 0);
   const targetGainDb = clampDb(
@@ -782,14 +789,13 @@ export const stepAutoBalanceGain = (
     config.minAutoGainDb,
     config.maxAutoGainDb,
   );
-  if (targetGainDb <= gainDb) return targetGainDb;
+  if (targetGainDb <= gainDb) {
+    if (aligning) return targetGainDb;
+    if (fallHeld) return gainDb;
+    return Math.max(targetGainDb, gainDb - config.autoGainFallDbPerSec * dtSec);
+  }
   if (riseHeld) return gainDb;
-  const revertedGainDb =
-    revertToGainDb === null ? gainDb : Math.max(gainDb, Math.min(targetGainDb, revertToGainDb));
-  return Math.max(
-    revertedGainDb,
-    Math.min(targetGainDb, gainDb + config.autoGainRiseDbPerSec * dtSec),
-  );
+  return Math.min(targetGainDb, gainDb + config.autoGainRiseDbPerSec * dtSec);
 };
 
 // 静的補正後の compressor 出力の平均二乗を、音量の平均に入れる値 (dBFS) に変える。
@@ -802,7 +808,7 @@ export const measureBalanceLevelDb = (compressedMeanSquare: number): number | nu
 
 // コンプレッサーの設定の変更や自動 Makeup で、揃える音量が levelShiftDb だけ変わるときの自動補正を返す。
 // 同じ大きさだけ反対向きに動かすので、変更の前後で出力の音量は変わらない。
-// 音源の音量の変化と違って変化の大きさがわかっているため、上げる向きの速さの上限は掛けない。
+// 音源の音量の変化と違って変化の大きさがわかっているため、速さの上限は掛けない。
 // neededGainDb は、変わる前の音量を目標に揃えるのに必要な補正 (範囲を掛ける前の、目標の音量 - 揃える音量)。
 // upperLimitDb は今の補正に掛かっている上限で、普段は config.maxAutoGainDb、音が出ていないタブでは 0 dB。
 // 補正が上限で切られているときは、切られた値ではなく neededGainDb から動かす。切られた値から動かすと、
@@ -850,44 +856,13 @@ export const autoGainUpperLimitDb = (
 ): number =>
   isTabSounding(state, config) ? config.maxAutoGainDb : 0;
 
-// 覚えた自動補正 (levelsBeforeRise) に compensateLevelShift を適用した状態を返す。
-// targetBeforeMakeupDb は、平均した音量 (自動 Makeup を足す前) で表した目標の音量 (目標の音量 - 自動 Makeup)。
-export const compensateLevelsBeforeRise = (
-  state: TabLoudnessState,
-  levelShiftDb: number,
-  targetBeforeMakeupDb: number,
-  config: MixerConfig = MIXER_CONFIG,
-): TabLoudnessState => {
-  const { levelsBeforeRise } = state;
-  if (levelsBeforeRise === null || levelShiftDb === 0) return state;
-  return {
-    ...state,
-    levelsBeforeRise: {
-      ...levelsBeforeRise,
-      autoBalanceGainDb: compensateLevelShift(
-        levelsBeforeRise.autoBalanceGainDb,
-        levelShiftDb,
-        targetBeforeMakeupDb - levelsBeforeRise.loudnessDb,
-        config.maxAutoGainDb,
-        config,
-      ),
-    },
-  };
-};
-
 // コンプレッサーのカーブを変えたときに、計測済みの音量を新しいカーブを通した場合の値へずらした状態を返す。
 // levelShiftAt は、入力の音量 (dB) での圧縮後の音量の変化 (dB) を返す関数。
-// targetBeforeMakeupDb は compensateLevelsBeforeRise と同じで、自動 Makeup を動かす前の値を渡す。
-// autoMakeupShiftDb は、同時に動かした自動 Makeup の変化 (dB)。揃える音量は圧縮後の音量 + 自動 Makeup なので、
-// 覚えた自動補正 (levelsBeforeRise) では、カーブによる変化と合わせた分だけを打ち消す。
 // ずらさないと、圧縮を強めて下がった音量を「音源が静かになった」とみなし、小さくなる向きの保留
 // (catchUpDropHoldSec) の間、小さく鳴り続ける。未計測の値は null のままにする。
 export const shiftLoudnessForCurveChange = (
   state: TabLoudnessState,
   levelShiftAt: (inputDb: number) => number,
-  targetBeforeMakeupDb: number,
-  autoMakeupShiftDb = 0,
-  config: MixerConfig = MIXER_CONFIG,
 ): TabLoudnessState => {
   const shift = (loudnessDb: number | null, inputDb: number | null): number | null =>
     loudnessDb === null || inputDb === null ? loudnessDb : loudnessDb + levelShiftAt(inputDb);
@@ -899,19 +874,11 @@ export const shiftLoudnessForCurveChange = (
   };
   const { levelsBeforeRise } = state;
   if (levelsBeforeRise === null) return shifted;
-  const shiftBeforeRiseDb = levelShiftAt(levelsBeforeRise.inputLoudnessDb);
   return {
     ...shifted,
     levelsBeforeRise: {
       ...levelsBeforeRise,
-      loudnessDb: levelsBeforeRise.loudnessDb + shiftBeforeRiseDb,
-      autoBalanceGainDb: compensateSettingChange(
-        levelsBeforeRise.autoBalanceGainDb,
-        shiftBeforeRiseDb + autoMakeupShiftDb,
-        targetBeforeMakeupDb - levelsBeforeRise.loudnessDb,
-        autoGainUpperLimitDb(state, config),
-        config,
-      ),
+      loudnessDb: levelsBeforeRise.loudnessDb + levelShiftAt(levelsBeforeRise.inputLoudnessDb),
     },
   };
 };
@@ -920,7 +887,8 @@ export const shiftLoudnessForCurveChange = (
 const OTHER_WEIGHT_RELEASE_TIME_CONSTANT_SEC = 0.6;
 
 // 他タブの重み二乗和を 1 ステップ進める。
-// - 他タブが鳴り始めたり比率が上がって二乗和が増える向き (target >= current) は即座に反映し、合成音量の超過を防ぐ
+// - 他タブが鳴り始めたり比率が上がって二乗和が増える向き (target >= current) は即座に反映する。
+//   配分を下げる速さは stepAllocationGainDb で抑える
 // - 他タブが止まったり比率が下がって二乗和が減る向き (target < current) は時定数で滑らかに戻し、急な音量上昇を防ぐ
 export const stepEffectiveOtherWeightSquare = (
   currentOtherSquare: number,
@@ -963,11 +931,12 @@ export const computeMultiTabAllocationTargetDb = (
 //   config.allocationFallDbPerSec までに抑える。下がりきるまでの間は、合計の音量が目標を超えることがある
 // - 上げる向きは targetDb をそのまま返す。stepEffectiveOtherWeightSquare が滑らかに変えているため
 export const stepAllocationGainDb = (
-  _currentDb: number,
+  currentDb: number,
   targetDb: number,
-  _dtSec: number,
-  _config: MixerConfig = MIXER_CONFIG,
-): number => targetDb;
+  dtSec: number,
+  config: MixerConfig = MIXER_CONFIG,
+): number =>
+  Math.max(targetDb, currentDb - config.allocationFallDbPerSec * dtSec);
 
 export type ChannelLinearGainInput = {
   ratioPercent: number;
