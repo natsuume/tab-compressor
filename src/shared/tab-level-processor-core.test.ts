@@ -1160,6 +1160,32 @@ describe('TabChannelCore: ミキサーのゲインを滑らかに変える', () 
     expect(Math.abs(lastGainDb(after) - before)).toBeLessThan(0.5);
   });
 
+  it('1 秒の悲鳴の直後に 2.5 秒の無音が続いても、補正は合計 4 dB までしか下がらない', () => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions());
+    const before = lastGainDb(feedChannelSeconds(core, 10, -24).snapshots);
+    feedChannelSeconds(core, 1, -4);
+    feedChannelSeconds(core, 2.5, -100);
+    const { snapshots } = feedChannelSeconds(core, 0.2, -24);
+    expect(before - lastGainDb(snapshots)).toBeLessThan(4);
+  });
+
+  it('大きな音の後に、元より 10 dB 大きい音量で落ち着いたときも、5 秒後には目標の 1 dB 以内になる', () => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions());
+    feedChannelSeconds(core, 10, -30);
+    feedChannelSeconds(core, 1, 0);
+    const { lastOutput } = feedChannelSeconds(core, 5, -20);
+    expect(Math.abs(outputLevelDb(lastOutput) - -24)).toBeLessThan(1);
+  });
+
+  it('静かな区間の保留中に目標の音量を下げたときも、3 秒後には 6 dB 下がる', () => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions());
+    feedChannelSeconds(core, 10, -24);
+    const before = lastGainDb(feedChannelSeconds(core, 2, -34).snapshots);
+    core.handleCommand({ type: 'set-mixer-settings', autoBalance: true, targetLevelDb: -44 });
+    const { snapshots } = feedChannelSeconds(core, 3, -34);
+    expect(before - lastGainDb(snapshots)).toBeGreaterThan(6);
+  });
+
   it('音源が 15 dB 大きくなったまま続くと、0.1 秒に 0.35 dB までの速さで下げ、6.5 秒後には目標の 1 dB 以内になる', () => {
     const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions());
     feedChannelSeconds(core, 8, -24);

@@ -695,15 +695,25 @@ export const isTabSounding = (
   config: MixerConfig = MIXER_CONFIG,
 ): boolean => state.loudnessDb !== null && state.silentSec <= config.soundingHoldSec;
 
-// 直近の音量が遅い平均より config.catchUpEnterDb を超えて小さいか。大きな音が終わっても、遅い平均を元の音量に
-// 戻すと判定するまでに 0.5 秒ほど掛かる。その間に自動補正を下げ続けないために使う。
-export const hasJustDropped = (
+// 自動補正を下げるときに、どの音量に合う値まで下げてよいかを返す。null なら下げない。
+// 大きな音が終わっても、遅い平均は元の音量に戻すと判定するまで (音が止まれば、再び鳴るまで) 大きいまま残る。
+// その間に、終わった音に合わせて下げ続けないために使う。
+// - いまのブロックが無音 (入力がゲート未満) か、未計測なら null
+// - 直近の音量が遅い平均より config.catchUpEnterDb を超えて小さければ、小さくなる向きの保留が
+//   config.revertHoldSec 続くまでは null (直近の音量が、まだ大きな音から下がっている途中のため)。その後は
+//   直近の音量。大きな音の後に元より大きい音量で落ち着いたときや、保留中に目標の音量を下げたときに下げるため
+// - それ以外は遅い平均
+export const loudnessForGainFallDb = (
   state: TabLoudnessState,
   config: MixerConfig = MIXER_CONFIG,
-): boolean =>
-  state.loudnessDb !== null
-  && state.recentLoudnessDb !== null
-  && state.recentLoudnessDb < state.loudnessDb - config.catchUpEnterDb;
+): number | null => {
+  const { loudnessDb, recentLoudnessDb, silentSec, dropPendingSec } = state;
+  if (loudnessDb === null || silentSec > 0) return null;
+  const dropped =
+    recentLoudnessDb !== null && recentLoudnessDb < loudnessDb - config.catchUpEnterDb;
+  if (!dropped) return loudnessDb;
+  return dropPendingSec < config.revertHoldSec ? null : recentLoudnessDb;
+};
 
 // 圧縮前と圧縮後の音量 (dB) の平均
 export type LoudnessLevels = Pick<LevelsBeforeRise, 'loudnessDb' | 'inputLoudnessDb'>;
@@ -723,13 +733,18 @@ export const levelsMatchingGain = (
   state: TabLoudnessState,
   autoBalanceGainDb: number,
   targetBeforeMakeupDb: number,
+  config: MixerConfig = MIXER_CONFIG,
 ): LoudnessLevels | null => {
   const { inputLoudnessDb, loudnessDb, levelsBeforeRise } = state;
   if (inputLoudnessDb === null || loudnessDb === null) return null;
   const average = { inputLoudnessDb, loudnessDb };
   if (levelsBeforeRise?.awaitingRevert !== true) return average;
+  // 自動補正は範囲の端までしか動かないので、必要な補正も範囲に収めてから比べる
   const distanceDb = (levels: LoudnessLevels): number =>
-    Math.abs(targetBeforeMakeupDb - levels.loudnessDb - autoBalanceGainDb);
+    Math.abs(
+      clampDb(targetBeforeMakeupDb - levels.loudnessDb, config.minAutoGainDb, config.maxAutoGainDb)
+      - autoBalanceGainDb,
+    );
   const settledOnAverage =
     distanceDb(average) < GAIN_REACHED_TOLERANCE_DB
     && distanceDb(levelsBeforeRise) > GAIN_NEAR_BEFORE_RISE_DB;
@@ -752,8 +767,9 @@ export type AutoBalanceGainInput = {
   riseHeld?: boolean;
   // true なら、下げる向きの速さの上限を掛けない。鳴り始めの音量合わせに使う。省略時は false
   aligning?: boolean;
-  // true なら下げる向きには進めない。大きな音が終わった直後に使う (hasJustDropped)。省略時は false
-  fallHeld?: boolean;
+  // 下げる向きに進めるとき、この音量 (dB、自動 Makeup を足した後) に合う補正より下には下げない
+  // (loudnessForGainFallDb)。null なら下げない。省略時は loudnessDb
+  fallLoudnessDb?: number | null;
 };
 
 // タブ 1 つ分の自動補正を 1 tick 分進めた値 (dB) を返す。補正はそのタブの音量と目標の音量だけで決まり、
@@ -764,7 +780,8 @@ export type AutoBalanceGainInput = {
 // 2. 目標の補正 = clamp(targetLevelDb - loudnessDb, config.minAutoGainDb, config.maxAutoGainDb)
 // 3. 目標の補正が gainDb 以下なら、gainDb - config.autoGainFallDbPerSec × dtSec と目標の補正のうち大きい方を
 //    返す (下げる向きは 1 秒あたり autoGainFallDbPerSec までに抑え、目標の補正は追い越さない)。
-//    aligning が true なら目標の補正をそのまま返し、fallHeld が true なら gainDb をそのまま返す
+//    aligning が true なら目標の補正をそのまま返す。そうでなければ、fallLoudnessDb に合う補正より下には下げない。
+//    fallLoudnessDb が null か、それに合う補正が gainDb 以上なら、gainDb をそのまま返す
 // 4. riseHeld が true なら、gainDb をそのまま返す (上げる向きには進めない)
 // 5. gainDb + config.autoGainRiseDbPerSec × dtSec と目標の補正のうち小さい方を返す
 // 状態を初期化した直後も、呼び出し側が gainDb を 0 にして渡すので、目標の補正が正なら 0 dB から
@@ -781,18 +798,17 @@ export const stepAutoBalanceGain = (
     dtSec,
     riseHeld = false,
     aligning = false,
-    fallHeld = false,
+    fallLoudnessDb = loudnessDb,
   } = input;
   if (!sounding || loudnessDb === null) return Math.min(gainDb, 0);
-  const targetGainDb = clampDb(
-    targetLevelDb - loudnessDb,
-    config.minAutoGainDb,
-    config.maxAutoGainDb,
-  );
+  const gainForDb = (levelDb: number): number =>
+    clampDb(targetLevelDb - levelDb, config.minAutoGainDb, config.maxAutoGainDb);
+  const targetGainDb = gainForDb(loudnessDb);
   if (targetGainDb <= gainDb) {
     if (aligning) return targetGainDb;
-    if (fallHeld) return gainDb;
-    return Math.max(targetGainDb, gainDb - config.autoGainFallDbPerSec * dtSec);
+    if (fallLoudnessDb === null) return gainDb;
+    const fallTargetGainDb = Math.min(gainDb, gainForDb(fallLoudnessDb));
+    return Math.max(fallTargetGainDb, gainDb - config.autoGainFallDbPerSec * dtSec);
   }
   if (riseHeld) return gainDb;
   return Math.min(targetGainDb, gainDb + config.autoGainRiseDbPerSec * dtSec);

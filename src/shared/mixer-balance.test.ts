@@ -4,9 +4,9 @@ import {
   computeChannelLinearGain,
   computeMultiTabAllocationTargetDb,
   INITIAL_TAB_LOUDNESS_STATE,
-  hasJustDropped,
   isTabSounding,
   levelsMatchingGain,
+  loudnessForGainFallDb,
   measureBalanceLevelDb,
   MIXER_CONFIG,
   compensateSettingChange,
@@ -864,14 +864,20 @@ describe('isTabSounding', () => {
   });
 });
 
-describe('hasJustDropped', () => {
-  it('直近の音量が遅い平均より 5 dB を超えて小さければ true', () => {
-    expect(hasJustDropped(settledState(-20, { recentLoudnessDb: -25.1 }))).toBe(true);
-    expect(hasJustDropped(settledState(-20, { recentLoudnessDb: -25 }))).toBe(false);
+describe('loudnessForGainFallDb', () => {
+  it('直近の音量と遅い平均の差が 5 dB 以下なら、遅い平均を返す', () => {
+    expect(loudnessForGainFallDb(settledState(-20, { recentLoudnessDb: -25 }))).toBe(-20);
   });
 
-  it('未計測なら false', () => {
-    expect(hasJustDropped(INITIAL_TAB_LOUDNESS_STATE)).toBe(false);
+  it('直近の音量が 5 dB を超えて小さければ、保留が 0.25 秒続くまでは null、その後は直近の音量を返す', () => {
+    const dropped = settledState(-20, { recentLoudnessDb: -25.1 });
+    expect(loudnessForGainFallDb({ ...dropped, dropPendingSec: 0.2 })).toBeNull();
+    expect(loudnessForGainFallDb({ ...dropped, dropPendingSec: 0.25 })).toBe(-25.1);
+  });
+
+  it('無音のブロックか未計測なら null を返す', () => {
+    expect(loudnessForGainFallDb(settledState(-20, { silentSec: 0.01 }))).toBeNull();
+    expect(loudnessForGainFallDb(INITIAL_TAB_LOUDNESS_STATE)).toBeNull();
   });
 });
 
@@ -906,6 +912,16 @@ describe('levelsMatchingGain', () => {
     expect(levelsMatchingGain(loud, -13.5, -24)).toEqual(average);
     const reverted = { ...loud, levelsBeforeRise: { ...levelsBeforeRise, awaitingRevert: false } };
     expect(levelsMatchingGain(reverted, 3, -24)).toEqual(average);
+  });
+
+  it('大きな音に必要な補正が下限を下回るときは、補正が下限に届いていれば遅い平均を返す', () => {
+    // 目標 -50 dB に必要な補正は、大きな音では -40 dB (下限は -24 dB)、大きくなる前は -5 dB
+    const average = { loudnessDb: -10, inputLoudnessDb: -5 };
+    const quietTarget = settledState(-10, {
+      inputLoudnessDb: -5,
+      levelsBeforeRise: { ...levelsBeforeRise, loudnessDb: -45 },
+    });
+    expect(levelsMatchingGain(quietTarget, MIXER_CONFIG.minAutoGainDb, -50)).toEqual(average);
   });
 
   it('未計測なら null を返す', () => {
@@ -981,9 +997,15 @@ describe('stepAutoBalanceGain', () => {
     expect(stepAutoBalanceGain(soundingInput({ gainDb: 3, riseHeld: true, dtSec: 1 }))).toBeCloseTo(0, 9);
   });
 
-  it('fallHeld が true なら下げない。上げる向きには進める', () => {
-    expect(stepAutoBalanceGain(soundingInput({ gainDb: 3, fallHeld: true }))).toBe(3);
-    expect(stepAutoBalanceGain(soundingInput({ loudnessDb: -30, fallHeld: true }))).toBeCloseTo(
+  it('fallLoudnessDb に合う補正より下には下げない', () => {
+    // fallLoudnessDb に合う補正は -24 - (-25) = +1 dB
+    expect(stepAutoBalanceGain(soundingInput({ gainDb: 3, fallLoudnessDb: -25, dtSec: 1 }))).toBe(1);
+    expect(stepAutoBalanceGain(soundingInput({ gainDb: 0.5, fallLoudnessDb: -25, dtSec: 1 }))).toBe(0.5);
+  });
+
+  it('fallLoudnessDb が null なら下げない。上げる向きには進める', () => {
+    expect(stepAutoBalanceGain(soundingInput({ gainDb: 3, fallLoudnessDb: null }))).toBe(3);
+    expect(stepAutoBalanceGain(soundingInput({ loudnessDb: -30, fallLoudnessDb: null }))).toBeCloseTo(
       riseDbPerTick,
       9,
     );
@@ -1027,7 +1049,7 @@ const stepMixerTab = (tab: MixerTab, levelDb: number | null, targetLevelDb: numb
     sounding: isTabSounding(state),
     targetLevelDb,
     dtSec: TICK_SEC,
-    fallHeld: hasJustDropped(state),
+    fallLoudnessDb: loudnessForGainFallDb(state),
   });
   return { state, gainDb };
 };

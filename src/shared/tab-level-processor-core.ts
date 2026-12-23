@@ -32,10 +32,10 @@ import {
   compensateSettingChange,
   computeChannelLinearGain,
   computeMultiTabAllocationTargetDb,
-  hasJustDropped,
   INITIAL_TAB_LOUDNESS_STATE,
   isTabSounding,
   levelsMatchingGain,
+  loudnessForGainFallDb,
   measureBalanceLevelDb,
   MIXER_CONFIG,
   shiftLoudnessForCurveChange,
@@ -701,6 +701,7 @@ export class TabChannelCore {
 
     if (this.autoBalance) {
       const { loudnessDb } = this.loudnessState;
+      const fallLoudnessDb = loudnessForGainFallDb(this.loudnessState);
       this.autoBalanceGainDb = stepAutoBalanceGain({
         gainDb: this.autoBalanceGainDb,
         loudnessDb: loudnessDb === null ? null : loudnessDb + (autoMakeupDb ?? 0),
@@ -709,7 +710,7 @@ export class TabChannelCore {
         dtSec,
         riseHeld: this.riseHoldSec > 0,
         aligning,
-        fallHeld: hasJustDropped(this.loudnessState),
+        fallLoudnessDb: fallLoudnessDb === null ? null : fallLoudnessDb + (autoMakeupDb ?? 0),
       });
     } else {
       this.autoBalanceGainDb = 0;
