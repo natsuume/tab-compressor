@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { computeOutputDb, type CurveShapeParams } from './compressor-curve';
+import { createKWeightedMeter } from './k-weighting';
 import { dbToLinear, linearToDb, meanSquareToDb } from './level-math';
 import {
   measureMultiChannelStats,
@@ -420,7 +421,8 @@ describe('TabChannelCore: タブごとのコンプレッサーを通した後の
     const targetLevelDb = -34;
     const core = new TabChannelCore(
       SAMPLE_RATE,
-      createChannelOptions({ targetLevelDb, curveShape }),
+      // 圧縮が掛かりきるまでの時間は、Attack の 4 倍とみなしている
+      createChannelOptions({ targetLevelDb, curveShape, attackMs: (attackSec * 1000) / 4 }),
     );
     feedChannelSeconds(core, 1, -100);
     const sourceDb = -14;
@@ -1243,5 +1245,347 @@ describe('TabChannelCore: ミキサーのゲインを滑らかに変える', () 
     expect(lastGainDb(feedBoth(5))).toBeCloseTo(10 * Math.log10(4 / 5), 1);
     own.handleCommand({ type: 'set-ratio', ratioPercent: 50 });
     expect(lastGainDb(feedBoth(0.05))).toBeCloseTo(-10 * Math.log10(2), 1);
+  });
+});
+
+describe('TabChannelCore: 音圧で揃える', () => {
+  const createKWeightedCore = (overrides: Partial<TabChannelProcessorOptions> = {}): TabChannelCore =>
+    new TabChannelCore(
+      SAMPLE_RATE,
+      createChannelOptions(overrides),
+      new MixerChannelGroup(),
+      createKWeightedMeter(SAMPLE_RATE),
+    );
+
+  // RMS が levelDb の正弦波を seconds 秒流し、最後の 1 秒の出力の音圧 (K 特性を掛けたパワーの平均) を返す。
+  // levelAt を渡すと、経過秒ごとに RMS を変える。
+  const feedSine = (
+    core: TabChannelCore,
+    seconds: number,
+    frequencyHz: number,
+    levelAt: (sec: number) => number,
+  ): number => {
+    const measure = createKWeightedMeter(SAMPLE_RATE);
+    const quanta = Math.round((seconds * SAMPLE_RATE) / QUANTUM);
+    const lastSecondQuanta = Math.round(SAMPLE_RATE / QUANTUM);
+    let sum = 0;
+    for (let q = 0; q < quanta; q += 1) {
+      const amp = Math.SQRT2 * dbToLinear(levelAt((q * QUANTUM) / SAMPLE_RATE));
+      const samples = Float32Array.from(
+        { length: QUANTUM },
+        (_, i) => amp * Math.sin((2 * Math.PI * frequencyHz * (q * QUANTUM + i)) / SAMPLE_RATE),
+      );
+      const out = makeOutputStereo();
+      core.processQuantum([samples, samples], [samples, samples], out);
+      const power = measure(out);
+      if (q >= quanta - lastSecondQuanta) sum += power;
+    }
+    return meanSquareToDb(sum / lastSecondQuanta);
+  };
+
+  it.each([60, 1000, 4000])('RMS が同じ %i Hz の正弦波を、同じ音圧に揃える', (frequencyHz) => {
+    expect(feedSine(createKWeightedCore(), 8, frequencyHz, () => -20)).toBeCloseTo(-24, 0);
+  });
+
+  it('短い音が約 43 ms ごとに繰り返す音の鳴り始めでも、1 秒後に目標の 1 dB 以内で鳴る', () => {
+    // 16 クォンタムのうち最初の 2 つだけが大きい音。40 ms の窓の音量はほぼ一定だが、クォンタムごとのパワーは
+    // 50 dB 変わり、計測を始めるブロック (鳴り始めから 17 個後) は大きい音に当たる
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions());
+    feedChannelSeconds(core, 0.5, -100);
+    const powers: number[] = [];
+    for (let q = 0; q < Math.round(SAMPLE_RATE / QUANTUM); q += 1) {
+      const input = makeConstantStereo(dbToLinear(q % 16 < 2 ? -10 : -60));
+      const out = makeOutputStereo();
+      core.processQuantum(input, input, out);
+      powers.push(measureMultiChannelStats(out).meanSquare);
+    }
+    const tail = powers.slice(-48);
+    const levelDb = meanSquareToDb(tail.reduce((sum, power) => sum + power, 0) / tail.length);
+    expect(Math.abs(levelDb - -24)).toBeLessThan(1);
+  });
+
+  it('強弱のある音 (-14 dB と -26 dB が 0.1 秒ごと) も、同じ音圧に揃える', () => {
+    const loudness = feedSine(createKWeightedCore(), 12, 1000, (sec) =>
+      Math.floor(sec / 0.1) % 2 === 0 ? -14 : -26);
+    expect(Math.abs(loudness - -24)).toBeLessThan(1);
+  });
+
+  it('強弱のある音の再生中に圧縮を強めても、0.5 秒後から目標の 2 dB 以内で鳴る', () => {
+    const strong: CurveShapeParams = { threshold: -40, knee: 10, ratio: 12 };
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ targetLevelDb: -34 }));
+    // -10 dB と -30 dB が 0.1 秒ごとに入れ替わる音を流し、0.2 秒ごとの出力の音量を返す
+    const feedAlternating = (seconds: number, curveShape: CurveShapeParams): number[] => {
+      const levels: number[] = [];
+      for (let period = 0; period < Math.round(seconds / 0.2); period += 1) {
+        const powers = [-10, -30].map((sourceDb) => {
+          const compressedDb = computeOutputDb(sourceDb, curveShape);
+          const { lastOutput } = feedChannelSeconds(core, 0.1, sourceDb, { compressedDb });
+          return measureMultiChannelStats(lastOutput).meanSquare;
+        });
+        levels.push(meanSquareToDb((powers[0] + powers[1]) / 2));
+      }
+      return levels;
+    };
+    feedAlternating(20, NO_COMPRESSION);
+    core.handleCommand({
+      type: 'set-compressor',
+      autoMakeup: false,
+      manualMakeupGainDb: 0,
+      curveShape: strong,
+      attackMs: 5,
+    });
+    for (const levelDb of feedAlternating(5, strong).slice(3)) {
+      expect(Math.abs(levelDb - -34)).toBeLessThan(2);
+    }
+  });
+
+  it.each([
+    { name: '強める', from: -10, to: -40 },
+    { name: '弱める', from: -40, to: -10 },
+  ])('再生中にスライダーを 2 秒かけて動かして圧縮を $name ときも、目標の 1 dB 以内で鳴り続ける', ({ from, to }) => {
+    const curveAt = (threshold: number): CurveShapeParams => ({ threshold, knee: 10, ratio: 4 });
+    const core = new TabChannelCore(
+      SAMPLE_RATE,
+      createChannelOptions({ targetLevelDb: -30, curveShape: curveAt(from) }),
+    );
+    const feed = (seconds: number, curveShape: CurveShapeParams): number =>
+      outputLevelDb(
+        feedChannelSeconds(core, seconds, -8, { compressedDb: computeOutputDb(-8, curveShape) }).lastOutput,
+      );
+    feed(10, curveAt(from));
+    const stepCount = 120;
+    for (let step = 1; step <= stepCount; step += 1) {
+      const curveShape = curveAt(from + ((to - from) * step) / stepCount);
+      core.handleCommand({
+        type: 'set-compressor',
+        autoMakeup: false,
+        manualMakeupGainDb: 0,
+        curveShape,
+        attackMs: 5,
+      });
+      feed(2 / stepCount, curveShape);
+    }
+    for (let sec = 0; sec < 5; sec += 1) {
+      expect(Math.abs(feed(1, curveAt(to)) - -30)).toBeLessThan(1);
+    }
+  });
+
+  const strong: CurveShapeParams = { threshold: -40, knee: 10, ratio: 12 };
+  const strongFast = { curveShape: strong, attackMs: 5 };
+  const strongSlow = { curveShape: strong, attackMs: 300 };
+  const originalFast = { curveShape: NO_COMPRESSION, attackMs: 5 };
+  const originalSlow = { curveShape: NO_COMPRESSION, attackMs: 300 };
+  it.each([
+    { name: '圧縮を強めて戻す', changes: [strongFast, originalFast] },
+    { name: '圧縮を強め、Attack も遅くして戻す', changes: [strongFast, originalSlow] },
+    { name: '圧縮を強め、Attack だけ遅くしてから戻す', changes: [strongFast, strongSlow, originalFast] },
+    { name: '圧縮を強めて戻してから、Attack だけ速くして戻す', changes: [strongFast, originalFast, originalSlow, originalFast] },
+  ])('強弱のある音を止めている間に、$name 操作を繰り返しても、再開した後の補正は変わらない', ({ changes }) => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ targetLevelDb: -30 }));
+    const feedAlternating = (seconds: number): number => {
+      let gainDb = Number.NaN;
+      for (let period = 0; period < Math.round(seconds / 0.2); period += 1) {
+        feedChannelSeconds(core, 0.1, -10);
+        gainDb = feedChannelSeconds(core, 0.1, -30).lastSnapshot?.mixerAutoDb ?? Number.NaN;
+      }
+      return gainDb;
+    };
+    const before = feedAlternating(20);
+    feedChannelSeconds(core, 4, -100);
+    for (let trip = 0; trip < 5; trip += 1) {
+      for (const change of changes) {
+        core.handleCommand({
+          type: 'set-compressor',
+          autoMakeup: false,
+          manualMakeupGainDb: 0,
+          ...change,
+        });
+      }
+    }
+    expect(Math.abs(feedAlternating(0.4) - before)).toBeLessThan(1);
+  });
+
+  it.each([0.1, 0.4, 0.8])('鳴り始めの %f 秒後に 50 ms の大きな破裂音 (+25 dB) が鳴っても、補正は 3 dB までしか下がらない', (popSec) => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions());
+    feedChannelSeconds(core, 0.5, -100);
+    feedChannelSeconds(core, popSec, -20);
+    feedChannelSeconds(core, 0.05, 5);
+    const { snapshots } = feedChannelSeconds(core, 4, -20);
+    const lowestDb = Math.min(...snapshots.map((snapshot) => snapshot.mixerAutoDb ?? Number.NaN));
+    expect(-4 - lowestDb).toBeLessThan(3);
+  });
+
+  it('Attack も変えながら圧縮を強めて戻した後の補正は、Attack を変えずに同じ操作をしたときと同じになる', () => {
+    const compressed: CurveShapeParams = { threshold: -30, knee: 10, ratio: 4 };
+    const compressedMore: CurveShapeParams = { threshold: -45, knee: 10, ratio: 12 };
+    const feedAlternating = (core: TabChannelCore, seconds: number): number => {
+      let gainDb = Number.NaN;
+      for (let period = 0; period < Math.round(seconds / 0.2); period += 1) {
+        for (const sourceDb of [-10, -30]) {
+          const compressedDb = computeOutputDb(sourceDb, compressed);
+          gainDb =
+            feedChannelSeconds(core, 0.1, sourceDb, { compressedDb }).lastSnapshot?.mixerAutoDb
+            ?? Number.NaN;
+        }
+      }
+      return gainDb;
+    };
+    // 遅い Attack で鳴らしてから止め、changes の順に設定を変えて再開した直後の補正を返す
+    const gainAfter = (
+      changes: readonly { curveShape: CurveShapeParams; attackMs: number }[],
+    ): number => {
+      const core = new TabChannelCore(
+        SAMPLE_RATE,
+        createChannelOptions({ targetLevelDb: -30, curveShape: compressed, attackMs: 300 }),
+      );
+      feedAlternating(core, 20);
+      feedChannelSeconds(core, 4, -100);
+      for (const change of changes) {
+        core.handleCommand({
+          type: 'set-compressor',
+          autoMakeup: false,
+          manualMakeupGainDb: 0,
+          ...change,
+        });
+      }
+      return feedAlternating(core, 0.4);
+    };
+    const withAttackChange = gainAfter([
+      { curveShape: compressed, attackMs: 5 },
+      { curveShape: compressedMore, attackMs: 5 },
+      { curveShape: compressed, attackMs: 5 },
+      { curveShape: compressed, attackMs: 300 },
+    ]);
+    const withoutAttackChange = gainAfter([
+      { curveShape: compressedMore, attackMs: 300 },
+      { curveShape: compressed, attackMs: 300 },
+    ]);
+    expect(Math.abs(withAttackChange - withoutAttackChange)).toBeLessThan(0.5);
+  });
+
+  it('大きな音の途中で、元の音には掛からない圧縮に変えたときは、大きな音の後の補正を元の値に戻す', () => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ targetLevelDb: -30 }));
+    const loudOnly: CurveShapeParams = { threshold: -20, knee: 0, ratio: 12 };
+    // loudDb と quietDb が 0.1 秒ごとに入れ替わる音を流し、最後の補正を返す
+    const feedAlternating = (
+      seconds: number,
+      [loudDb, quietDb]: readonly [number, number],
+      curveShape: CurveShapeParams,
+    ): number => {
+      let gainDb = Number.NaN;
+      for (let period = 0; period < Math.round(seconds / 0.2); period += 1) {
+        for (const sourceDb of [loudDb, quietDb]) {
+          const compressedDb = computeOutputDb(sourceDb, curveShape);
+          gainDb =
+            feedChannelSeconds(core, 0.1, sourceDb, { compressedDb }).lastSnapshot?.mixerAutoDb
+            ?? Number.NaN;
+        }
+      }
+      return gainDb;
+    };
+    const before = feedAlternating(20, [-25, -37], NO_COMPRESSION);
+    feedAlternating(1, [-3, -17], NO_COMPRESSION);
+    core.handleCommand({
+      type: 'set-compressor',
+      autoMakeup: false,
+      manualMakeupGainDb: 0,
+      curveShape: loudOnly,
+      attackMs: 5,
+    });
+    feedAlternating(1, [-3, -17], loudOnly);
+    // 大きな音の間に約 6 dB 下がった補正は、1 秒に 1 dB で戻る
+    const after = [8, 1, 1].map((seconds) => feedAlternating(seconds, [-25, -37], loudOnly));
+    for (const gainDb of after) {
+      expect(Math.abs(gainDb - before)).toBeLessThan(0.5);
+    }
+  });
+
+  // loudDb と quietDb が 0.1 秒ごとに入れ替わる音を流し、最後の補正を返す
+  const feedAlternatingLevels = (
+    core: TabChannelCore,
+    seconds: number,
+    [loudDb, quietDb]: readonly [number, number],
+    curveShape: CurveShapeParams,
+  ): number => {
+    let gainDb = Number.NaN;
+    for (let period = 0; period < Math.round(seconds / 0.2); period += 1) {
+      for (const sourceDb of [loudDb, quietDb]) {
+        const compressedDb = computeOutputDb(sourceDb, curveShape);
+        gainDb =
+          feedChannelSeconds(core, 0.1, sourceDb, { compressedDb }).lastSnapshot?.mixerAutoDb
+          ?? Number.NaN;
+      }
+    }
+    return gainDb;
+  };
+
+  it('強弱のある音から、大きくて強弱の無い音に切り替わったときも、7 秒後には目標の 1 dB 以内で鳴る', () => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions());
+    feedAlternatingLevels(core, 20, [-20, -40], NO_COMPRESSION);
+    const { lastOutput } = feedChannelSeconds(core, 7, -8);
+    expect(Math.abs(outputLevelDb(lastOutput) - -24)).toBeLessThan(1);
+  });
+
+  it('強弱のある音の再生中に、圧縮を強めて戻す操作を 20 回繰り返しても、補正のずれは 2 dB までに収まる', () => {
+    // 強めている間の計測で予測が置き換わるので少しずれるが、繰り返しても大きくなり続けない
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ targetLevelDb: -30 }));
+    const before = feedAlternatingLevels(core, 20, [-10, -30], NO_COMPRESSION);
+    for (let trip = 0; trip < 20; trip += 1) {
+      for (const curveShape of [strong, NO_COMPRESSION]) {
+        core.handleCommand({
+          type: 'set-compressor',
+          autoMakeup: false,
+          manualMakeupGainDb: 0,
+          curveShape,
+          attackMs: 5,
+        });
+        feedAlternatingLevels(core, 0.2, [-10, -30], curveShape);
+      }
+    }
+    const after = feedAlternatingLevels(core, 0.2, [-10, -30], NO_COMPRESSION);
+    expect(Math.abs(after - before)).toBeLessThan(2);
+  });
+
+  it('大きな音の途中で Attack だけを速くしても、補正はすぐには上がらない', () => {
+    const curveShape: CurveShapeParams = { threshold: -20, knee: 0, ratio: 12 };
+    const core = new TabChannelCore(
+      SAMPLE_RATE,
+      createChannelOptions({ targetLevelDb: -30, curveShape, attackMs: 300 }),
+    );
+    // loudDb と quietDb が 0.1 秒ごとに入れ替わる音を流し、最後の補正を返す
+    const feedAlternating = (seconds: number, loudDb: number, quietDb: number): number => {
+      let gainDb = Number.NaN;
+      for (let period = 0; period < Math.round(seconds / 0.2); period += 1) {
+        for (const sourceDb of [loudDb, quietDb]) {
+          const compressedDb = computeOutputDb(sourceDb, curveShape);
+          gainDb =
+            feedChannelSeconds(core, 0.1, sourceDb, { compressedDb }).lastSnapshot?.mixerAutoDb
+            ?? Number.NaN;
+        }
+      }
+      return gainDb;
+    };
+    feedAlternating(20, -25, -37);
+    const before = feedAlternating(1, -8, -28);
+    core.handleCommand({
+      type: 'set-compressor',
+      autoMakeup: false,
+      manualMakeupGainDb: 0,
+      curveShape,
+      attackMs: 5,
+    });
+    expect(feedAlternating(0.2, -8, -28)).toBeLessThan(before + 0.3);
+  });
+
+  it('Attack が遅く、鳴り始めに圧縮が掛かりきっていない音でも、音圧を大きく見積もらない', () => {
+    // 圧縮後は -30 dB になるカーブで、鳴り始めの 0.5 秒だけ圧縮が掛からず -10 dB のまま出てくる
+    const curveShape: CurveShapeParams = { threshold: -30, knee: 0, ratio: 1000 };
+    const core = new TabChannelCore(
+      SAMPLE_RATE,
+      createChannelOptions({ curveShape, attackMs: 500 }),
+    );
+    feedChannelSeconds(core, 0.5, -10, { compressedDb: -10 });
+    const { lastOutput } = feedChannelSeconds(core, 12, -10, { compressedDb: -30 });
+    expect(Math.abs(outputLevelDb(lastOutput) - -24)).toBeLessThan(1);
   });
 });

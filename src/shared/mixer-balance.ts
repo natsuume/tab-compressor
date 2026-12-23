@@ -724,15 +724,22 @@ const GAIN_REACHED_TOLERANCE_DB = 1;
 // 圧縮後の差が小さく、両方に合っているように見えることがある。そのときは元の音量への戻りを優先する
 const GAIN_NEAR_BEFORE_RISE_DB = 6;
 
+// levelsMatchingGain に渡す、遅い平均と大きくなる前の音量のそれぞれの目標 (dB)
+export type LevelTargets = {
+  averageDb: number;
+  beforeRiseDb: number;
+};
+
 // 自動補正 autoBalanceGainDb が、いまどの音量に合わせた値かを返す。未計測なら null。
 // 自動補正は速さの上限までしか動かないので、大きな音の途中では、まだ大きくなる前の音量に合わせた値のことがある。
 // 大きくなる前の音量 (levelsBeforeRise) を覚えていて、必要な補正にまだ届いていないか、大きくなる前の音量にも
 // 合っていれば覚えた音量を、それ以外は遅い平均を返す。設定の変更による音量の変化を、補正が合っている音量で見積もるために使う。
-// targetBeforeMakeupDb は、平均した音量 (自動 Makeup を足す前) で表した目標の音量。
+// targets は、平均した音量 (自動 Makeup と音圧との差を足す前) で表した目標の音量。音圧との差は音によって違うので、
+// 遅い平均と大きくなる前の音量で、それぞれの値を渡す。
 export const levelsMatchingGain = (
   state: TabLoudnessState,
   autoBalanceGainDb: number,
-  targetBeforeMakeupDb: number,
+  targets: LevelTargets,
   config: MixerConfig = MIXER_CONFIG,
 ): LoudnessLevels | null => {
   const { inputLoudnessDb, loudnessDb, levelsBeforeRise } = state;
@@ -740,14 +747,14 @@ export const levelsMatchingGain = (
   const average = { inputLoudnessDb, loudnessDb };
   if (levelsBeforeRise?.awaitingRevert !== true) return average;
   // 自動補正は範囲の端までしか動かないので、必要な補正も範囲に収めてから比べる
-  const distanceDb = (levels: LoudnessLevels): number =>
+  const distanceDb = (levels: LoudnessLevels, targetDb: number): number =>
     Math.abs(
-      clampDb(targetBeforeMakeupDb - levels.loudnessDb, config.minAutoGainDb, config.maxAutoGainDb)
+      clampDb(targetDb - levels.loudnessDb, config.minAutoGainDb, config.maxAutoGainDb)
       - autoBalanceGainDb,
     );
   const settledOnAverage =
-    distanceDb(average) < GAIN_REACHED_TOLERANCE_DB
-    && distanceDb(levelsBeforeRise) > GAIN_NEAR_BEFORE_RISE_DB;
+    distanceDb(average, targets.averageDb) < GAIN_REACHED_TOLERANCE_DB
+    && distanceDb(levelsBeforeRise, targets.beforeRiseDb) > GAIN_NEAR_BEFORE_RISE_DB;
   return settledOnAverage ? average : levelsBeforeRise;
 };
 

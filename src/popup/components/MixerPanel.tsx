@@ -109,7 +109,7 @@ export const MixerPanel = ({
         disabled={settingsDisabled}
         disabledReasonId={disabledReasonId}
         label="音量バランスを自動で揃える"
-        description="各タブのコンプレッサーを通した後の音量を目標の音量に寄せた上で、中央 (50%) を基準にした他タブとの比率で配分します。小さい音は過度に増幅しない範囲で持ち上げ、大きい音は素早く抑えます"
+        description="各タブのコンプレッサーを通した後の音圧 (聞こえる大きさ) を目標の音量に寄せた上で、中央 (50%) を基準にした他タブとの比率で配分します。小さい音は過度に増幅しない範囲で持ち上げ、大きい音は徐々に下げます"
         onChange={(autoBalance) => onSettingsChange({ autoBalance })}
       />
       <ParameterSlider

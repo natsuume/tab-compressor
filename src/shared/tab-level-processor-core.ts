@@ -25,6 +25,15 @@ import {
   MIXER_INAUDIBLE_OUTPUT_DB,
 } from './constants';
 import { dbToLinear, linearToDb, meanSquareToDb } from './level-math';
+import type { MeanSquareMeter } from './k-weighting';
+import {
+  loudnessOffsetBeforeRiseDb,
+  loudnessOffsetDb,
+  type LoudnessOffsetState,
+  type PredictedOffsetShift,
+  shiftLoudnessOffset,
+  stepLoudnessOffset,
+} from './loudness-offset';
 import { stepRiseHoldSec, stepTabActivity } from './mixer-activity';
 import {
   autoGainUpperLimitDb,
@@ -43,6 +52,7 @@ import {
   stepAutoBalanceGain,
   stepEffectiveOtherWeightSquare,
   stepTabLoudness,
+  type LoudnessLevels,
   type TabLoudnessState,
 } from './mixer-balance';
 import { DEFAULT_MIXER_RATIO_PERCENT, ratioPercentToWeight } from './tab-mixer';
@@ -51,6 +61,10 @@ export const TAB_CHANNEL_PROCESSOR_NAME = 'tab-channel-processor';
 
 // Web Audio の 1 レンダー クォンタムの標準サンプル数。
 const DEFAULT_QUANTUM_FRAMES = 128;
+
+// 話し声などで、音の大きい部分が続く長さの目安 (ms)。Attack がこれより遅いコンプレッサーでは、大きい部分が
+// 圧縮される前に終わるとみなす
+const LOUD_PART_DURATION_MS = 400;
 
 export type TabChannelProcessorOptions = {
   tabId: number;
@@ -246,7 +260,8 @@ export class MixerChannelGroup {
 // Makeup (手動 + 自動)・ミキサーの自動補正・比率の配分を掛けて、全タブの合算へ渡す。
 // - 音が出ているか (ゲート・完全な無音・初期音量の確定) は、圧縮前の音量で判定する。圧縮後の音は
 //   Makeup で小さい音も持ち上がるため
-// - 揃える音量は、圧縮後の音量 + 自動 Makeup とする。平均するのは圧縮後の音量だけで、自動 Makeup は後から足す
+// - 揃える音量は、圧縮後の音の音圧 + 自動 Makeup とする。音圧は、平均した圧縮後の音量 (RMS) に、ゆっくり平均した
+//   音圧との差を足して求める (loudness-offset.ts)。平均するのは圧縮後の音量だけで、自動 Makeup は後から足す
 // - コンプレッサーの設定の変更と自動 Makeup による音量の変化は、大きさがわかっているのですぐに打ち消す。
 //   音源の音量の変化とみなすと、下がったときに 10 秒以上小さく鳴り続けるため。カーブを変えた分は、自動 Makeup が
 //   ON なら自動 Makeup を動かし、その範囲に収まらない分だけを自動補正で打ち消す。自動補正だけで打ち消すと、
@@ -265,6 +280,8 @@ export class TabChannelCore {
   private readonly preDelayBlocks: number;
   private readonly sourceEnergyRing: BlockEnergyRing;
   private readonly compressedEnergyRing: BlockEnergyRing;
+  // 圧縮後の音の、聞こえやすさで重み付けしたパワー。compressedEnergyRing と同じ窓で平均する
+  private readonly weightedEnergyRing: BlockEnergyRing;
 
   private ratioPercent: number;
   private autoBalance: boolean;
@@ -292,6 +309,12 @@ export class TabChannelCore {
 
   private autoMakeupState: AutoMakeupState = INITIAL_AUTO_MAKEUP_STATE;
   private loudnessState: TabLoudnessState = INITIAL_TAB_LOUDNESS_STATE;
+  // 音圧と、loudnessState の音量の差
+  private loudnessOffsetState: LoudnessOffsetState = null;
+  // 圧縮前の音のパワーの平均と、loudnessState の入力の音量の差。強弱の大きい音ほど大きい。圧縮カーブを変えたときに、
+  // 音圧との差がどれだけ変わるかを見積もるために使う
+  private sourceOffsetState: LoudnessOffsetState = null;
+  private readonly measureWeightedMeanSquare: MeanSquareMeter;
   private autoBalanceGainDb = 0;
   private effectiveOtherWeightSq = 0;
   private allocationGainDb = 0;
@@ -312,14 +335,18 @@ export class TabChannelCore {
   private pendingOutputPeak = 0;
   private disposed = false;
 
+  // measureWeightedMeanSquare は、音圧を測るための、聞こえやすさで重み付けしたパワーの計測器。省略時は重みを付けない
   constructor(
     sampleRate: number,
     options: TabChannelProcessorOptions,
     group = new MixerChannelGroup(),
+    measureWeightedMeanSquare: MeanSquareMeter = (channels) =>
+      measureMultiChannelStats(channels).meanSquare,
   ) {
     this.sampleRate = sampleRate;
     this.tabId = options.tabId;
     this.group = group;
+    this.measureWeightedMeanSquare = measureWeightedMeanSquare;
     this.windowBlocks = Math.max(
       1,
       Math.round((LEVELER_ENERGY_WINDOW_SEC * sampleRate) / DEFAULT_QUANTUM_FRAMES),
@@ -333,6 +360,7 @@ export class TabChannelCore {
     );
     this.sourceEnergyRing = new BlockEnergyRing(this.windowBlocks, this.preDelayBlocks);
     this.compressedEnergyRing = new BlockEnergyRing(this.windowBlocks);
+    this.weightedEnergyRing = new BlockEnergyRing(this.windowBlocks);
 
     this.ratioPercent = options.ratioPercent;
     this.autoBalance = options.autoBalance;
@@ -379,13 +407,14 @@ export class TabChannelCore {
           this.switchAutoMakeup(command.autoMakeup);
         }
         this.manualMakeupGainDb = command.manualMakeupGainDb;
-        this.attackMs = command.attackMs;
-        this.setCurveShape(command.curveShape);
+        this.setCurveShapeAndAttack(command.curveShape, command.attackMs);
         break;
       }
       case 'reset-mixer': {
         this.ratioPercent = DEFAULT_MIXER_RATIO_PERCENT;
         this.loudnessState = INITIAL_TAB_LOUDNESS_STATE;
+        this.loudnessOffsetState = null;
+        this.sourceOffsetState = null;
         this.autoBalanceGainDb = 0;
         this.effectiveOtherWeightSq = 0;
         this.allocationGainDb = 0;
@@ -393,6 +422,7 @@ export class TabChannelCore {
         this.windowAboveGateBlocks = 0;
         this.sourceEnergyRing.reset();
         this.compressedEnergyRing.reset();
+        this.weightedEnergyRing.reset();
         this.group.updateChannel(this.tabId, 1, false);
         break;
       }
@@ -404,9 +434,12 @@ export class TabChannelCore {
     }
   }
 
-  // 平均した音量 (自動 Makeup を足す前) で表した目標の音量。自動 Makeup が OFF の間、ゲインは 0 dB になっている
+  // 平均した音量 (自動 Makeup と、音圧との差を足す前) で表した目標の音量。自動 Makeup が OFF の間、
+  // 自動 Makeup のゲインは 0 dB になっている
   private targetBeforeMakeupDb(): number {
-    return this.targetLevelDb - this.autoMakeupState.gainDb;
+    return (
+      this.targetLevelDb - this.autoMakeupState.gainDb - loudnessOffsetDb(this.loudnessOffsetState)
+    );
   }
 
   // 計測済みの音量を目標に揃えるのに必要な自動補正 (範囲を掛ける前)。未計測なら今の自動補正
@@ -477,36 +510,116 @@ export class TabChannelCore {
       : settledAutoMakeupState(residualDb - levelShiftDb);
   }
 
+  // 圧縮で強弱が縮み、音圧と平均した音量の差が小さくなる量 (dB、0 以下) を、カーブから見積もる。
+  // 音圧は音の大きい部分でほぼ決まるので、大きい部分が平均の音量よりどれだけ強く圧縮されるかを求める。
+  // Attack が遅いほど、大きい部分は圧縮される前に終わり、強弱が縮まないので、小さく見積もる
+  private estimateOffsetReductionDb(
+    inputLoudnessDb: number,
+    sourceOffsetDb: number,
+    curveShape: CurveShapeParams,
+    attackMs: number,
+  ): number {
+    const gainAt = (inputDb: number): number => computeOutputDb(inputDb, curveShape) - inputDb;
+    const compressedPartRatio = Math.max(0, 1 - attackMs / LOUD_PART_DURATION_MS);
+    return (gainAt(inputLoudnessDb + sourceOffsetDb) - gainAt(inputLoudnessDb)) * compressedPartRatio;
+  }
+
+  // 圧縮カーブと Attack を変えたときに、音圧との差がどれだけ変わるかを予測する。大きな音の途中では、大きくなる前の
+  // 音の分も、その音の音量と強弱から別に求める
+  private predictOffsetShift(
+    nextCurveShape: CurveShapeParams,
+    nextAttackMs: number,
+  ): PredictedOffsetShift {
+    const { inputLoudnessDb, levelsBeforeRise } = this.loudnessState;
+    const predictAt = (inputDb: number, sourceOffsetDb: number): number =>
+      this.estimateOffsetReductionDb(inputDb, sourceOffsetDb, nextCurveShape, nextAttackMs)
+      - this.estimateOffsetReductionDb(inputDb, sourceOffsetDb, this.curveShape, this.attackMs);
+    const currentDb =
+      inputLoudnessDb === null
+        ? 0
+        : predictAt(inputLoudnessDb, loudnessOffsetDb(this.sourceOffsetState));
+    const beforeRiseDb =
+      levelsBeforeRise === null
+        ? currentDb
+        : predictAt(
+          levelsBeforeRise.inputLoudnessDb,
+          loudnessOffsetBeforeRiseDb(this.sourceOffsetState),
+        );
+    return { currentDb, beforeRiseDb };
+  }
+
+  // 圧縮カーブと Attack を更新し、音圧との差が変わる分も反映する。
+  private setCurveShapeAndAttack(nextCurveShape: CurveShapeParams, nextAttackMs: number): void {
+    const offsetShift = this.predictOffsetShift(nextCurveShape, nextAttackMs);
+    const attackChanged = nextAttackMs !== this.attackMs;
+    const curveChanged =
+      nextCurveShape.threshold !== this.curveShape.threshold
+      || nextCurveShape.knee !== this.curveShape.knee
+      || nextCurveShape.ratio !== this.curveShape.ratio;
+    this.attackMs = nextAttackMs;
+    if (curveChanged) {
+      this.setCurveShape(nextCurveShape, offsetShift);
+    } else if (attackChanged) {
+      this.applyAttackChange(offsetShift);
+    }
+  }
+
+  // 自動補正がいま合っている音 (levelsMatchingGain) の音量と、その音の音圧との差を求める関数を返す。
+  // 未計測なら null
+  private levelsAndOffsetMatchingGain(): {
+    levels: LoudnessLevels;
+    offsetDbOf: (state: LoudnessOffsetState) => number;
+  } | null {
+    const targetDb = this.targetLevelDb - this.autoMakeupState.gainDb;
+    const levels = levelsMatchingGain(this.loudnessState, this.autoBalanceGainDb, {
+      averageDb: targetDb - loudnessOffsetDb(this.loudnessOffsetState),
+      beforeRiseDb: targetDb - loudnessOffsetBeforeRiseDb(this.loudnessOffsetState),
+    });
+    if (levels === null) return null;
+    const matchesBeforeRise = levels === this.loudnessState.levelsBeforeRise;
+    return {
+      levels,
+      offsetDbOf: (state) =>
+        matchesBeforeRise ? loudnessOffsetBeforeRiseDb(state) : loudnessOffsetDb(state),
+    };
+  }
+
+  // Attack だけを変えたときに、音圧との差が変わる分を差に反映し、自動補正で打ち消す。
+  private applyAttackChange(offsetShift: PredictedOffsetShift): void {
+    const { loudnessDb } = this.loudnessState;
+    const matching = this.levelsAndOffsetMatchingGain();
+    if (loudnessDb === null || matching === null) return;
+    const { levels, offsetDbOf } = matching;
+    const nextOffsetState = shiftLoudnessOffset(this.loudnessOffsetState, loudnessDb, offsetShift);
+    const offsetDb = offsetDbOf(this.loudnessOffsetState);
+    this.autoBalanceGainDb = compensateSettingChange(
+      this.autoBalanceGainDb,
+      offsetDbOf(nextOffsetState) - offsetDb,
+      this.targetLevelDb - this.autoMakeupState.gainDb - offsetDb - levels.loudnessDb,
+      autoGainUpperLimitDb(this.loudnessState),
+    );
+    this.loudnessOffsetState = nextOffsetState;
+  }
+
   // 圧縮カーブを更新し、圧縮後の音量が変わる分を、計測済みの音量・自動 Makeup・自動補正に反映する。
-  // カーブが同じなら (スライダーで Makeup だけを動かしたときなど) 何も変えない。
+  // カーブが変わったときだけ呼ぶ (setCurveShapeAndAttack)。
   // 変化は、平均の音量を静的カーブに当てた値に、変える前に計測した圧縮量の比 (measureCompressionScale) を掛けて
   // 見積もる。実際のコンプレッサーとは、強弱の大きい音で数 dB ずれることがある (Chrome での計測では最大 3.0 dB)。ずれは普段の時定数の遅い平均が追って消える
-  private setCurveShape(next: CurveShapeParams): void {
+  private setCurveShape(next: CurveShapeParams, offsetShift: PredictedOffsetShift): void {
     const previous = this.curveShape;
     this.curveShape = next;
-    if (
-      previous.threshold === next.threshold
-      && previous.knee === next.knee
-      && previous.ratio === next.ratio
-    ) {
-      return;
-    }
     this.compressorSettlingSec = computeCompressorSettlingSec(this.attackMs);
     if (this.isPlayingNow()) {
       this.gainBeforeCurveChange = this.lastAppliedGain;
       this.maxGainReductionDb = this.lastAppliedGain.gainReductionDb;
       this.resumedAfterSilence = false;
     }
-    const levels = levelsMatchingGain(
-      this.loudnessState,
-      this.autoBalanceGainDb,
-      this.targetBeforeMakeupDb(),
-    );
-    if (levels === null) {
+    const matching = this.levelsAndOffsetMatchingGain();
+    if (matching === null) {
       this.curveShapeBeforeMeasurement ??= previous;
       return;
     }
-    const { inputLoudnessDb, loudnessDb } = levels;
+    const { levels: { inputLoudnessDb, loudnessDb }, offsetDbOf } = matching;
     if (!this.isPlayingNow()) this.loudnessEstimated = true;
     // 音量が大きく変わった直後と、短い大きな音の前の値を覚えている間は、平均に変わる前と後の音が混ざっていて、
     // 圧縮量の比を正しく求められない。小さくなる向きの保留中は、平均を据え置いているので求められる
@@ -530,13 +643,25 @@ export class TabChannelCore {
       inputLoudnessDb - loudnessDb,
     );
     const autoMakeupShiftDb = nextAutoMakeupState.gainDb - this.autoMakeupState.gainDb;
+    const nextLoudnessState = shiftLoudnessForCurveChange(this.loudnessState, levelShiftAt);
+    const nextOffsetState =
+      nextLoudnessState.loudnessDb === null
+        ? null
+        : shiftLoudnessOffset(
+          this.loudnessOffsetState,
+          nextLoudnessState.loudnessDb,
+          offsetShift,
+        );
+    const offsetDb = offsetDbOf(this.loudnessOffsetState);
+    const offsetShiftDb = offsetDbOf(nextOffsetState) - offsetDb;
     this.autoBalanceGainDb = compensateSettingChange(
       this.autoBalanceGainDb,
-      levelShiftDb + autoMakeupShiftDb,
-      this.targetBeforeMakeupDb() - loudnessDb,
+      levelShiftDb + autoMakeupShiftDb + offsetShiftDb,
+      this.targetLevelDb - this.autoMakeupState.gainDb - offsetDb - loudnessDb,
       autoGainUpperLimitDb(this.loudnessState),
     );
-    this.loudnessState = shiftLoudnessForCurveChange(this.loudnessState, levelShiftAt);
+    this.loudnessState = nextLoudnessState;
+    this.loudnessOffsetState = nextOffsetState;
     this.autoMakeupState = nextAutoMakeupState;
   }
 
@@ -602,10 +727,13 @@ export class TabChannelCore {
     this.pendingSourcePeak = Math.max(this.pendingSourcePeak, sourceStats.peak);
     this.sourceEnergyRing.push(sourceStats.meanSquare);
     this.compressedEnergyRing.push(measureMultiChannelStats(compressedChannels).meanSquare);
+    // フィルターの状態が途切れないよう、音が出ているかに関わらず毎回測る
+    this.weightedEnergyRing.push(this.measureWeightedMeanSquare(compressedChannels));
 
     // 圧縮前の窓は先読み遅延の分だけ遅らせる。遅らせた窓にまだ音が無い間は無音として扱う
     const sourceMeanSquare = this.sourceEnergyRing.average(this.preDelayBlocks) ?? 0;
     const compressedMeanSquare = this.compressedEnergyRing.average() ?? 0;
+    const weightedMeanSquare = this.weightedEnergyRing.average() ?? 0;
     const sourceDb = meanSquareToDb(sourceMeanSquare);
     // 計測した音量が無い間に変えたカーブの分は、音量を計測できた時点でまとめて反映する。それまでに動かすと、
     // 自動 Makeup が上がった分だけ自動補正が下がる
@@ -628,6 +756,8 @@ export class TabChannelCore {
     this.fullSilenceSec = activity.fullSilenceSec;
     if (activity.becameInactive) {
       this.loudnessState = INITIAL_TAB_LOUDNESS_STATE;
+      this.loudnessOffsetState = null;
+      this.sourceOffsetState = null;
       this.autoBalanceGainDb = Math.min(this.autoBalanceGainDb, 0);
       this.windowAboveGateBlocks = 0;
     }
@@ -662,6 +792,21 @@ export class TabChannelCore {
       dtSec,
       silenceDtSec: dtSec,
     });
+    // 圧縮が掛かりきる前の音量を抑えて平均したときは、音圧も同じだけ抑えて比べる
+    const settlingDb =
+      measuredLevelDb === null || balanceLevelDb === null ? 0 : balanceLevelDb - measuredLevelDb;
+    this.loudnessOffsetState = stepLoudnessOffset(
+      this.loudnessOffsetState,
+      balanceLevelDb === null ? null : meanSquareToDb(weightedMeanSquare) + settlingDb,
+      this.loudnessState,
+      dtSec,
+    );
+    this.sourceOffsetState = stepLoudnessOffset(
+      this.sourceOffsetState,
+      balanceLevelDb === null ? null : sourceDb,
+      { ...this.loudnessState, loudnessDb: this.loudnessState.inputLoudnessDb },
+      dtSec,
+    );
     const startedMeasuring = !wasMeasured && this.loudnessState.loudnessDb !== null;
     this.initialAlignSec = startedMeasuring
       ? MIXER_CONFIG.initialAlignSec
@@ -702,15 +847,17 @@ export class TabChannelCore {
     if (this.autoBalance) {
       const { loudnessDb } = this.loudnessState;
       const fallLoudnessDb = loudnessForGainFallDb(this.loudnessState);
+      // 平均した音量に足すと、揃える音量 (自動 Makeup を掛けた後の音圧) になる差
+      const balanceOffsetDb = (autoMakeupDb ?? 0) + loudnessOffsetDb(this.loudnessOffsetState);
       this.autoBalanceGainDb = stepAutoBalanceGain({
         gainDb: this.autoBalanceGainDb,
-        loudnessDb: loudnessDb === null ? null : loudnessDb + (autoMakeupDb ?? 0),
+        loudnessDb: loudnessDb === null ? null : loudnessDb + balanceOffsetDb,
         sounding,
         targetLevelDb: this.targetLevelDb,
         dtSec,
         riseHeld: this.riseHoldSec > 0,
         aligning,
-        fallLoudnessDb: fallLoudnessDb === null ? null : fallLoudnessDb + (autoMakeupDb ?? 0),
+        fallLoudnessDb: fallLoudnessDb === null ? null : fallLoudnessDb + balanceOffsetDb,
       });
     } else {
       this.autoBalanceGainDb = 0;
