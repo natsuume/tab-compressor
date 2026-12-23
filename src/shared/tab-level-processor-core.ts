@@ -28,16 +28,18 @@ import { dbToLinear, linearToDb, meanSquareToDb } from './level-math';
 import { stepRiseHoldSec, stepTabActivity } from './mixer-activity';
 import {
   autoGainUpperLimitDb,
-  compensateLevelsBeforeRise,
   compensateLevelShift,
   compensateSettingChange,
   computeChannelLinearGain,
   computeMultiTabAllocationTargetDb,
   INITIAL_TAB_LOUDNESS_STATE,
   isTabSounding,
+  levelsMatchingGain,
+  loudnessForGainFallDb,
   measureBalanceLevelDb,
   MIXER_CONFIG,
   shiftLoudnessForCurveChange,
+  stepAllocationGainDb,
   stepAutoBalanceGain,
   stepEffectiveOtherWeightSquare,
   stepTabLoudness,
@@ -293,6 +295,10 @@ export class TabChannelCore {
   private autoBalanceGainDb = 0;
   private effectiveOtherWeightSq = 0;
   private allocationGainDb = 0;
+  // 配分をすぐに目標にするか。自分の比率を変えたときに true にし、次のブロックで反映して false に戻す
+  private allocationChangedByUser = false;
+  // 鳴り始めの音量合わせの残り秒数。0 より大きい間は、自動補正を下げる向きの速さの上限を掛けない
+  private initialAlignSec = 0;
   private fullSilenceSec = 0;
   private riseHoldSec = 0;
   // 窓 (40 ms) の平均エネルギーがゲート以上のブロックが続いている数。初期音量を確定する判定に使う
@@ -349,6 +355,7 @@ export class TabChannelCore {
     switch (command.type) {
       case 'set-ratio': {
         this.ratioPercent = command.ratioPercent;
+        this.allocationChangedByUser = true;
         this.group.updateChannel(
           this.tabId,
           ratioPercentToWeight(this.ratioPercent),
@@ -382,6 +389,7 @@ export class TabChannelCore {
         this.autoBalanceGainDb = 0;
         this.effectiveOtherWeightSq = 0;
         this.allocationGainDb = 0;
+        this.initialAlignSec = 0;
         this.windowAboveGateBlocks = 0;
         this.sourceEnergyRing.reset();
         this.compressedEnergyRing.reset();
@@ -440,7 +448,6 @@ export class TabChannelCore {
   // 自動 Makeup の状態を更新し、ゲインが変わった分を自動補正で打ち消す。計測済みの音量を更新する前に呼ぶ。
   private setAutoMakeupState(next: AutoMakeupState): void {
     const levelShiftDb = next.gainDb - this.autoMakeupState.gainDb;
-    const targetBeforeMakeupDb = this.targetBeforeMakeupDb();
     // 長い無音から再開した後の、補正を上げない間は、上限で切られる前の値を使わない。使うと、自動 Makeup が
     // 揺れたときに、自動補正と自動 Makeup の合計が上がるため
     const neededGainDb =
@@ -452,11 +459,6 @@ export class TabChannelCore {
       levelShiftDb,
       neededGainDb,
       MIXER_CONFIG.maxAutoGainDb,
-    );
-    this.loudnessState = compensateLevelsBeforeRise(
-      this.loudnessState,
-      levelShiftDb,
-      targetBeforeMakeupDb,
     );
     this.autoMakeupState = next;
   }
@@ -495,11 +497,16 @@ export class TabChannelCore {
       this.maxGainReductionDb = this.lastAppliedGain.gainReductionDb;
       this.resumedAfterSilence = false;
     }
-    const { inputLoudnessDb, loudnessDb } = this.loudnessState;
-    if (inputLoudnessDb === null || loudnessDb === null) {
+    const levels = levelsMatchingGain(
+      this.loudnessState,
+      this.autoBalanceGainDb,
+      this.targetBeforeMakeupDb(),
+    );
+    if (levels === null) {
       this.curveShapeBeforeMeasurement ??= previous;
       return;
     }
+    const { inputLoudnessDb, loudnessDb } = levels;
     if (!this.isPlayingNow()) this.loudnessEstimated = true;
     // 音量が大きく変わった直後と、短い大きな音の前の値を覚えている間は、平均に変わる前と後の音が混ざっていて、
     // 圧縮量の比を正しく求められない。小さくなる向きの保留中は、平均を据え置いているので求められる
@@ -526,15 +533,10 @@ export class TabChannelCore {
     this.autoBalanceGainDb = compensateSettingChange(
       this.autoBalanceGainDb,
       levelShiftDb + autoMakeupShiftDb,
-      this.neededAutoBalanceGainDb(),
+      this.targetBeforeMakeupDb() - loudnessDb,
       autoGainUpperLimitDb(this.loudnessState),
     );
-    this.loudnessState = shiftLoudnessForCurveChange(
-      this.loudnessState,
-      levelShiftAt,
-      this.targetBeforeMakeupDb(),
-      autoMakeupShiftDb,
-    );
+    this.loudnessState = shiftLoudnessForCurveChange(this.loudnessState, levelShiftAt);
     this.autoMakeupState = nextAutoMakeupState;
   }
 
@@ -652,13 +654,21 @@ export class TabChannelCore {
     const measuredLevelDb = onsetReady ? measureBalanceLevelDb(compressedMeanSquare) : null;
     const balanceLevelDb =
       measuredLevelDb === null ? null : this.levelWithoutSettling(measuredLevelDb, sourceDb);
+    const wasSounding = isTabSounding(this.loudnessState);
+    const wasMeasured = this.loudnessState.loudnessDb !== null;
     this.loudnessState = stepTabLoudness(this.loudnessState, {
       inputDb: onsetReady ? sourceDb : DB_FLOOR,
       balanceLevelDb,
       dtSec,
       silenceDtSec: dtSec,
-      autoBalanceGainDb: this.autoBalanceGainDb,
     });
+    const startedMeasuring = !wasMeasured && this.loudnessState.loudnessDb !== null;
+    this.initialAlignSec = startedMeasuring
+      ? MIXER_CONFIG.initialAlignSec
+      : Math.max(0, this.initialAlignSec - dtSec);
+    // Attack が遅いタブでは、圧縮が掛かりきる前の大きい音量に合わせて下げすぎないよう、最初の 1 回だけにする
+    const aligning =
+      startedMeasuring || (this.initialAlignSec > 0 && this.compressorSettlingSec === 0);
     this.applyCurveChangeBeforeMeasurement();
     const autoMakeupDb = this.autoMakeup ? this.autoMakeupState.gainDb : null;
     if (!this.autoBalance && this.loudnessState.levelsBeforeRise !== null) {
@@ -681,10 +691,17 @@ export class TabChannelCore {
       rawOtherSq,
       dtSec,
     );
-    this.allocationGainDb = computeMultiTabAllocationTargetDb(weight, this.effectiveOtherWeightSq);
+    const allocationTargetDb = computeMultiTabAllocationTargetDb(weight, this.effectiveOtherWeightSq);
+    // 鳴り始めたタブ自身の配分と、自分の比率を変えたときの配分は、すぐに変える
+    this.allocationGainDb =
+      wasSounding && !this.allocationChangedByUser
+        ? stepAllocationGainDb(this.allocationGainDb, allocationTargetDb, dtSec)
+        : allocationTargetDb;
+    this.allocationChangedByUser = false;
 
     if (this.autoBalance) {
       const { loudnessDb } = this.loudnessState;
+      const fallLoudnessDb = loudnessForGainFallDb(this.loudnessState);
       this.autoBalanceGainDb = stepAutoBalanceGain({
         gainDb: this.autoBalanceGainDb,
         loudnessDb: loudnessDb === null ? null : loudnessDb + (autoMakeupDb ?? 0),
@@ -692,7 +709,8 @@ export class TabChannelCore {
         targetLevelDb: this.targetLevelDb,
         dtSec,
         riseHeld: this.riseHoldSec > 0,
-        revertToGainDb: this.loudnessState.revertToGainDb,
+        aligning,
+        fallLoudnessDb: fallLoudnessDb === null ? null : fallLoudnessDb + (autoMakeupDb ?? 0),
       });
     } else {
       this.autoBalanceGainDb = 0;

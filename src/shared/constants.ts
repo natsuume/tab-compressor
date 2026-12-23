@@ -18,11 +18,11 @@ export const LEVELER_ENERGY_WINDOW_SEC = 0.04;
 export const COMPRESSOR_PRE_DELAY_SEC = 0.006;
 
 // 自動 Makeup とミキサーの合計ゲインを下げる向きに AudioWorklet 内でサンプルごとに平滑化する時定数 (秒)。
-// 急な大音量を素早く抑えつつクリックノイズを防ぐ。
+// 鳴り始めの音量合わせや設定の変更で、クリックノイズを防ぐ。
 export const LEVELER_DOWN_APPLY_SMOOTHING_SEC = 0.03;
 
 // 自動 Makeup とミキサーの合計ゲインを上げる向きに AudioWorklet 内でサンプルごとに平滑化する時定数 (秒)。
-// 大きな音の後に補正を戻すときなどに、音量が急激に膨らんで聞こえないよう滑らかに戻す。
+// コンプレッサーの設定を変えて補正を上げるときなどに、音量が急激に膨らんで聞こえないようにする。
 export const LEVELER_UP_APPLY_SMOOTHING_SEC = 0.25;
 
 // 音が出ていないタブでミキサーのゲインを平滑化する時定数 (秒)。
