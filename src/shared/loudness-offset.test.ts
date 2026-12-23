@@ -85,7 +85,7 @@ describe('stepLoudnessOffset と loudnessOffsetDb', () => {
 
   it('大きな音が終わって遅い平均が元の値に戻ったら、差も大きくなる前の値に戻す', () => {
     const before = measureFor(20, () => -28);
-    const rising = playingAt(-20, { catchUpDirection: 'rising', levelsBeforeRise });
+    const rising = playingAt(-15, { catchUpDirection: 'rising', levelsBeforeRise });
     let state = stepLoudnessOffset(before, -10, rising, BLOCK_SEC);
     for (let block = 0; block < 300; block += 1) {
       state = stepLoudnessOffset(state, -10, playingAt(-15, { levelsBeforeRise }), BLOCK_SEC);
@@ -99,7 +99,7 @@ describe('stepLoudnessOffset と loudnessOffsetDb', () => {
 
   it('元の値に戻るのと同時に小さくなる向きの保留が始まっても、差を大きくなる前の値に戻す', () => {
     const before = measureFor(20, () => -28);
-    const rising = playingAt(-20, { catchUpDirection: 'rising', levelsBeforeRise });
+    const rising = playingAt(-15, { catchUpDirection: 'rising', levelsBeforeRise });
     let state = stepLoudnessOffset(before, -10, rising, BLOCK_SEC);
     for (let block = 0; block < 300; block += 1) {
       state = stepLoudnessOffset(state, -10, playingAt(-15, { levelsBeforeRise }), BLOCK_SEC);
@@ -113,7 +113,7 @@ describe('stepLoudnessOffset と loudnessOffsetDb', () => {
 
   it('大きな音の途中でさらに大きくなっても、最初に大きくなる前の差に戻す', () => {
     const rising = { catchUpDirection: 'rising', levelsBeforeRise } as const;
-    let state = stepLoudnessOffset(measureFor(20, () => -28), -10, playingAt(-20, rising), BLOCK_SEC);
+    let state = stepLoudnessOffset(measureFor(20, () => -28), -10, playingAt(-15, rising), BLOCK_SEC);
     for (let block = 0; block < 300; block += 1) {
       state = stepLoudnessOffset(state, -10, playingAt(-15, { levelsBeforeRise }), BLOCK_SEC);
     }
@@ -124,20 +124,25 @@ describe('stepLoudnessOffset と loudnessOffsetDb', () => {
     expect(loudnessOffsetDb(stepLoudnessOffset(state, -28, reverted, BLOCK_SEC))).toBeCloseTo(2, 6);
   });
 
-  it('コンプレッサーの設定を変えて遅い平均を置き換えたときは、差を保つ', () => {
-    const state = stepLoudnessOffset(measureFor(5, () => -26), -34, playingAt(-38), BLOCK_SEC);
+  it.each([1, 200])('コンプレッサーの設定を変えて遅い平均を 8 dB 下げるとき、%i 回に分けても差を保つ', (stepCount) => {
+    let state = measureFor(5, () => -26);
+    for (let step = 1; step <= stepCount; step += 1) {
+      const loudnessDb = -30 - (8 * step) / stepCount;
+      state = applyPredictedOffsetShift(state, loudnessDb);
+      state = stepLoudnessOffset(state, loudnessDb + 4, playingAt(loudnessDb), BLOCK_SEC);
+    }
     expect(loudnessOffsetDb(state)).toBeCloseTo(4, 6);
   });
 
   describe('コンプレッサーの設定を変えたときの予測', () => {
     const change = (state: LoudnessOffsetState, shiftDb: number): LoudnessOffsetState =>
-      applyPredictedOffsetShift(predictLoudnessOffsetShift(state, shiftDb));
+      applyPredictedOffsetShift(predictLoudnessOffsetShift(state, shiftDb), -30);
 
     it('圧縮を強めたとき (負) だけ差に反映し、続きの計測にも引き継ぐ', () => {
       const measured = measureFor(5, () => -26);
       expect(change(null, -2)).toBeNull();
       expect(loudnessOffsetDb(change(measured, 3))).toBeCloseTo(4, 6);
-      const strengthened = change(measured, -2);
+      const strengthened = applyPredictedOffsetShift(predictLoudnessOffsetShift(measured, -2), -38);
       expect(loudnessOffsetDb(strengthened)).toBeCloseTo(2, 6);
       const continued = stepLoudnessOffset(strengthened, -36, playingAt(-38), BLOCK_SEC);
       expect(loudnessOffsetDb(continued)).toBeCloseTo(2, 6);
@@ -152,6 +157,21 @@ describe('stepLoudnessOffset と loudnessOffsetDb', () => {
     ])('変更の合計が 0 になれば (%o)、差は元の値に戻る', (shifts) => {
       const measured = measureFor(5, () => -26);
       expect(loudnessOffsetDb(shifts.reduce(change, measured))).toBeCloseTo(4, 6);
+    });
+
+    it('大きな音の途中で設定を変えて数秒後に元へ戻しても、大きな音が終わったら元の差に戻る', () => {
+      const rising = playingAt(-15, { catchUpDirection: 'rising', levelsBeforeRise });
+      const loud = playingAt(-15, { levelsBeforeRise });
+      let state = stepLoudnessOffset(measureFor(20, () => -28), -10, rising, BLOCK_SEC);
+      state = change(state, -3);
+      for (let block = 0; block < 300; block += 1) {
+        state = stepLoudnessOffset(state, -10, loud, BLOCK_SEC);
+      }
+      state = change(state, 3);
+      const reverted = playingAt(-30, {
+        levelsBeforeRise: { ...levelsBeforeRise, awaitingRevert: false },
+      });
+      expect(loudnessOffsetDb(stepLoudnessOffset(state, -28, reverted, BLOCK_SEC))).toBeCloseTo(2, 6);
     });
 
     it('計測した値に置き換わった分の予測は、元に戻しても取り消さない', () => {

@@ -589,7 +589,11 @@ export class TabChannelCore {
       inputLoudnessDb - loudnessDb,
     );
     const autoMakeupShiftDb = nextAutoMakeupState.gainDb - this.autoMakeupState.gainDb;
-    const nextOffsetState = applyPredictedOffsetShift(this.loudnessOffsetState);
+    const nextLoudnessState = shiftLoudnessForCurveChange(this.loudnessState, levelShiftAt);
+    const nextOffsetState =
+      nextLoudnessState.loudnessDb === null
+        ? null
+        : applyPredictedOffsetShift(this.loudnessOffsetState, nextLoudnessState.loudnessDb);
     const offsetShiftDb =
       loudnessOffsetDb(nextOffsetState) - loudnessOffsetDb(this.loudnessOffsetState);
     this.autoBalanceGainDb = compensateSettingChange(
@@ -598,7 +602,7 @@ export class TabChannelCore {
       this.targetBeforeMakeupDb() - loudnessDb,
       autoGainUpperLimitDb(this.loudnessState),
     );
-    this.loudnessState = shiftLoudnessForCurveChange(this.loudnessState, levelShiftAt);
+    this.loudnessState = nextLoudnessState;
     this.loudnessOffsetState = nextOffsetState;
     this.autoMakeupState = nextAutoMakeupState;
   }

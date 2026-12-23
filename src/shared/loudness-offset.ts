@@ -18,8 +18,6 @@ export type LoudnessOffsetConfig = {
   // 1 ブロックのパワーを、遅い平均からこの dB だけ大きい値までに抑える。追従モードに入らないごく短い音で、
   // パワーの平均が大きく動かないようにする
   maxBlockExcessDb: number;
-  // 1 ブロックで遅い平均がこの dB を超えて動いたら、設定の変更などで値を置き換えたものとみなす
-  replacedLoudnessStepDb: number;
   // 差の下限 (dB)。ほとんど聞こえない低音だけの音を、大きく持ち上げないため
   minOffsetDb: number;
 };
@@ -28,32 +26,35 @@ export const LOUDNESS_OFFSET_CONFIG: LoudnessOffsetConfig = {
   timeConstantSec: 5,
   checkpointIntervalSec: 0.5,
   maxBlockExcessDb: 15,
-  replacedLoudnessStepDb: 0.3,
   minOffsetDb: -12,
 };
 
-// 計測を始めた後の状態
-type MeasuredLoudnessOffset = {
-  // K 特性を掛けた音のパワーの平均
-  weightedMeanSquare: number;
-  // 平均した秒数
-  measuredSec: number;
-  // 最後のブロックでの遅い平均 (dB)
-  loudnessDb: number;
+// 音圧との差と、コンプレッサーの設定の変更で差が変わると予測した量
+type OffsetEstimate = {
   // 遅い平均に足すと音圧になる差 (dB、下限を掛ける前)
   offsetDb: number;
-  // 控えた差。新しい方と、その 1 つ前
-  recentCheckpointDb: number;
-  olderCheckpointDb: number;
-  // 新しい方の差を控えてから平均した秒数
-  sinceCheckpointSec: number;
-  // コンプレッサーの設定の変更で差が変わると予測した量の合計のうち、まだ計測で置き換わっていない分 (dB)。
+  // 設定の変更で差が変わると予測した量の合計のうち、まだ計測で置き換わっていない分 (dB)。
   // 圧縮を強めると負、弱めると正の向きに動き、元の設定に戻せば 0 に戻る
   predictedShiftDb: number;
   // predictedShiftDb のうち、offsetDb に反映した分 (dB、0 以下)
   appliedShiftDb: number;
+};
+
+// 計測を始めた後の状態
+type MeasuredLoudnessOffset = {
+  // K 特性を掛けた音のパワーの平均。遅い平均 + 差 に等しい
+  weightedMeanSquare: number;
+  // 平均した秒数
+  measuredSec: number;
+  // 今の差
+  current: OffsetEstimate;
+  // 控えた差。新しい方と、その 1 つ前
+  recentCheckpoint: OffsetEstimate;
+  olderCheckpoint: OffsetEstimate;
+  // 新しい方の差を控えてから平均した秒数
+  sinceCheckpointSec: number;
   // 大きくなる向きの追従モードに入る前の差。大きな音が終わって遅い平均が元の値に戻ったら、この差に戻す
-  offsetBeforeRiseDb: number;
+  beforeRise: OffsetEstimate;
   // 最後のブロックで、大きくなる向きの追従モードだったか
   wasRising: boolean;
   // 最後のブロックで、大きな音が終わって元の値に戻るのを待っていたか (LevelsBeforeRise の awaitingRevert)
@@ -72,34 +73,34 @@ const startMeasuring = (
   dtSec: number,
   flags: Pick<MeasuredLoudnessOffset, 'wasRising' | 'wasAwaitingRevert'>,
 ): MeasuredLoudnessOffset => {
-  const offsetDb = weightedLevelDb - loudnessDb;
+  const estimate = {
+    offsetDb: weightedLevelDb - loudnessDb,
+    predictedShiftDb: 0,
+    appliedShiftDb: 0,
+  };
   return {
     weightedMeanSquare: dbToPower(weightedLevelDb),
     measuredSec: dtSec,
-    loudnessDb,
-    offsetDb,
-    recentCheckpointDb: offsetDb,
-    olderCheckpointDb: offsetDb,
+    current: estimate,
+    recentCheckpoint: estimate,
+    olderCheckpoint: estimate,
     sinceCheckpointSec: 0,
-    predictedShiftDb: 0,
-    appliedShiftDb: 0,
-    offsetBeforeRiseDb: offsetDb,
+    beforeRise: estimate,
     ...flags,
   };
 };
 
-// 遅い平均を平均以外の方法で動かしたブロックで、差を offsetDb にし、パワーの平均を遅い平均 + 差に合わせる。
+// 遅い平均が平均以外の方法で loudnessDb に動いたときに、差を estimate にし、パワーの平均を遅い平均 + 差に合わせる。
 const keepOffset = (
   state: MeasuredLoudnessOffset,
-  offsetDb: number,
+  estimate: OffsetEstimate,
   loudnessDb: number,
 ): MeasuredLoudnessOffset => ({
   ...state,
-  offsetDb,
-  loudnessDb,
-  weightedMeanSquare: dbToPower(loudnessDb + offsetDb),
-  recentCheckpointDb: offsetDb,
-  olderCheckpointDb: offsetDb,
+  weightedMeanSquare: dbToPower(loudnessDb + estimate.offsetDb),
+  current: estimate,
+  recentCheckpoint: estimate,
+  olderCheckpoint: estimate,
   sinceCheckpointSec: 0,
 });
 
@@ -113,9 +114,10 @@ const keepOffset = (
 // 4. 最初のブロックなら、その値で計測を始める
 // 5. 大きくなる向きの追従モードに入ったら、控えた差のうち古い方に戻す。その値を、大きくなる前の差として覚える。
 //    既に元の値に戻るのを待っている間は、待っている値 (levelsBeforeRise) が変わらないので、覚え直さない
-// 6. 追従モードの間か、遅い平均を置き換えたブロックでは、差を保つ
+// 6. 追従モードの間は、差を保つ
 // 7. それ以外は、パワーの平均を更新して差を求める。計測を始めてから時定数の秒数までは、それまでのブロックの
 //    単純な平均にする。最初のブロックの値に長く引きずられないため
+// 設定の変更で遅い平均を置き換えたときは、この関数ではなく applyPredictedOffsetShift で差を保つ。
 export const stepLoudnessOffset = (
   state: LoudnessOffsetState,
   weightedLevelDb: number | null,
@@ -131,44 +133,38 @@ export const stepLoudnessOffset = (
   };
   const reverted = state?.wasAwaitingRevert === true && levelsBeforeRise?.awaitingRevert === false;
   if (state !== null && reverted) {
-    return keepOffset({ ...state, ...flags }, state.offsetBeforeRiseDb, loudnessDb);
+    return keepOffset({ ...state, ...flags }, state.beforeRise, loudnessDb);
   }
   if (dropPendingSec > 0) return state;
   if (state === null) return startMeasuring(weightedLevelDb, loudnessDb, dtSec, flags);
 
-  const current = { ...state, ...flags };
+  const next = { ...state, ...flags };
   if (flags.wasRising && !state.wasRising) {
-    const offsetDb = state.olderCheckpointDb;
-    const offsetBeforeRiseDb = state.wasAwaitingRevert ? state.offsetBeforeRiseDb : offsetDb;
-    return { ...keepOffset(current, offsetDb, loudnessDb), offsetBeforeRiseDb };
+    const beforeRise = state.wasAwaitingRevert ? state.beforeRise : state.olderCheckpoint;
+    return { ...keepOffset(next, state.olderCheckpoint, loudnessDb), beforeRise };
   }
-  const replaced = Math.abs(loudnessDb - state.loudnessDb) > config.replacedLoudnessStepDb;
-  if (catchUpDirection !== null || replaced) return keepOffset(current, state.offsetDb, loudnessDb);
+  if (catchUpDirection !== null) return keepOffset(next, state.current, loudnessDb);
 
   const measuredSec = state.measuredSec + dtSec;
   const weight = Math.max(1 - Math.exp(-dtSec / config.timeConstantSec), dtSec / measuredSec);
   const blockPower = dbToPower(Math.min(weightedLevelDb, loudnessDb + config.maxBlockExcessDb));
   const weightedMeanSquare =
     state.weightedMeanSquare + weight * (blockPower - state.weightedMeanSquare);
-  const offsetDb = powerToDb(weightedMeanSquare) - loudnessDb;
-  const next = {
-    ...current,
-    weightedMeanSquare,
-    measuredSec,
-    loudnessDb,
-    offsetDb,
-    // 予測は、計測した値がパワーの平均に入った分だけ薄れる
-    predictedShiftDb: state.predictedShiftDb * (1 - weight),
-    appliedShiftDb: state.appliedShiftDb * (1 - weight),
+  // 予測は、計測した値がパワーの平均に入った分だけ薄れる
+  const current = {
+    offsetDb: powerToDb(weightedMeanSquare) - loudnessDb,
+    predictedShiftDb: state.current.predictedShiftDb * (1 - weight),
+    appliedShiftDb: state.current.appliedShiftDb * (1 - weight),
   };
+  const measured = { ...next, weightedMeanSquare, measuredSec, current };
   const sinceCheckpointSec = state.sinceCheckpointSec + dtSec;
   return sinceCheckpointSec < config.checkpointIntervalSec
-    ? { ...next, sinceCheckpointSec }
+    ? { ...measured, sinceCheckpointSec }
     : {
-      ...next,
+      ...measured,
       sinceCheckpointSec: 0,
-      recentCheckpointDb: offsetDb,
-      olderCheckpointDb: state.recentCheckpointDb,
+      recentCheckpoint: current,
+      olderCheckpoint: state.recentCheckpoint,
     };
 };
 
@@ -176,27 +172,49 @@ export const stepLoudnessOffset = (
 export const predictLoudnessOffsetShift = (
   state: LoudnessOffsetState,
   shiftDb: number,
-): LoudnessOffsetState =>
-  state === null ? null : { ...state, predictedShiftDb: state.predictedShiftDb + shiftDb };
+): LoudnessOffsetState => {
+  if (state === null) return null;
+  const predict = (estimate: OffsetEstimate): OffsetEstimate => ({
+    ...estimate,
+    predictedShiftDb: estimate.predictedShiftDb + shiftDb,
+  });
+  return {
+    ...state,
+    current: predict(state.current),
+    recentCheckpoint: predict(state.recentCheckpoint),
+    olderCheckpoint: predict(state.olderCheckpoint),
+    beforeRise: predict(state.beforeRise),
+  };
+};
 
-// 記録した予測を差に反映する。控えた差と、大きくなる前の差も同じだけ変える。
+// 記録した予測のうち、まだ反映していない分を差に反映する。
+const applyPrediction = (estimate: OffsetEstimate): OffsetEstimate => {
+  const appliedShiftDb = Math.min(0, estimate.predictedShiftDb);
+  return {
+    ...estimate,
+    offsetDb: estimate.offsetDb + appliedShiftDb - estimate.appliedShiftDb,
+    appliedShiftDb,
+  };
+};
+
+// 圧縮カーブを変えて遅い平均を loudnessDb に置き換えたときに、記録した予測を、今の差と大きくなる前の差に反映する。
 // 反映するのは、予測の合計が負 (圧縮を強めた) の分だけにする。実際のコンプレッサーは音が小さくなった後もしばらく
 // 圧縮を続けるので、カーブから求めるほど強弱は縮んでおらず、弱めたときにも反映すると差を大きくしすぎる
 // (Chrome での計測では 6 dB ほど小さく鳴る)。反映しない分も記録しておくので、弱めてから元に戻したときも、
 // 強めてから元に戻したときも、差は元の値に戻る。
-export const applyPredictedOffsetShift = (state: LoudnessOffsetState): LoudnessOffsetState => {
-  if (state === null) return null;
-  const appliedShiftDb = Math.min(0, state.predictedShiftDb);
-  const changeDb = appliedShiftDb - state.appliedShiftDb;
-  return {
-    ...keepOffset(state, state.offsetDb + changeDb, state.loudnessDb),
-    appliedShiftDb,
-    offsetBeforeRiseDb: state.offsetBeforeRiseDb + changeDb,
-  };
-};
+export const applyPredictedOffsetShift = (
+  state: LoudnessOffsetState,
+  loudnessDb: number,
+): LoudnessOffsetState =>
+  state === null
+    ? null
+    : {
+      ...keepOffset(state, applyPrediction(state.current), loudnessDb),
+      beforeRise: applyPrediction(state.beforeRise),
+    };
 
 // 遅い平均に足すと音圧になる差 (dB) を返す。未計測なら 0。
 export const loudnessOffsetDb = (
   state: LoudnessOffsetState,
   config: LoudnessOffsetConfig = LOUDNESS_OFFSET_CONFIG,
-): number => (state === null ? 0 : Math.max(config.minOffsetDb, state.offsetDb));
+): number => (state === null ? 0 : Math.max(config.minOffsetDb, state.current.offsetDb));

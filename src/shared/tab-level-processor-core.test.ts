@@ -1339,6 +1339,37 @@ describe('TabChannelCore: 音圧で揃える', () => {
     }
   });
 
+  it.each([
+    { name: '強める', from: -10, to: -40 },
+    { name: '弱める', from: -40, to: -10 },
+  ])('再生中にスライダーを 2 秒かけて動かして圧縮を $name ときも、目標の 1 dB 以内で鳴り続ける', ({ from, to }) => {
+    const curveAt = (threshold: number): CurveShapeParams => ({ threshold, knee: 10, ratio: 4 });
+    const core = new TabChannelCore(
+      SAMPLE_RATE,
+      createChannelOptions({ targetLevelDb: -30, curveShape: curveAt(from) }),
+    );
+    const feed = (seconds: number, curveShape: CurveShapeParams): number =>
+      outputLevelDb(
+        feedChannelSeconds(core, seconds, -8, { compressedDb: computeOutputDb(-8, curveShape) }).lastOutput,
+      );
+    feed(10, curveAt(from));
+    const stepCount = 120;
+    for (let step = 1; step <= stepCount; step += 1) {
+      const curveShape = curveAt(from + ((to - from) * step) / stepCount);
+      core.handleCommand({
+        type: 'set-compressor',
+        autoMakeup: false,
+        manualMakeupGainDb: 0,
+        curveShape,
+        attackMs: 5,
+      });
+      feed(2 / stepCount, curveShape);
+    }
+    for (let sec = 0; sec < 5; sec += 1) {
+      expect(Math.abs(feed(1, curveAt(to)) - -30)).toBeLessThan(1);
+    }
+  });
+
   const strong: CurveShapeParams = { threshold: -40, knee: 10, ratio: 12 };
   const strongFast = { curveShape: strong, attackMs: 5 };
   const strongSlow = { curveShape: strong, attackMs: 300 };
