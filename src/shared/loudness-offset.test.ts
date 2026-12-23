@@ -54,6 +54,10 @@ describe('stepLoudnessOffset と loudnessOffsetDb', () => {
     expect(loudnessOffsetDb(measureFor(5, () => -33))).toBeCloseTo(-3, 9);
   });
 
+  it('最初のブロックの差は 4 dB までに抑える', () => {
+    expect(loudnessOffsetDb(measureFor(BLOCK_SEC, () => -10))).toBeCloseTo(4, 9);
+  });
+
   it('強弱のある音では、dB の平均ではなくパワーの平均との差を返す', () => {
     // -24 dB と -36 dB が半分ずつ。dB の平均は -30 dB で、パワーの平均は -26.7 dB
     const state = measureFor(20, (sec) => (Math.floor(sec / 0.1) % 2 === 0 ? -24 : -36));
@@ -61,11 +65,11 @@ describe('stepLoudnessOffset と loudnessOffsetDb', () => {
   });
 
   it('遅い平均が後からゆっくり変わっても、遅い平均と差の合計はパワーの平均のまま変わらない', () => {
-    let state = measureFor(5, () => -20);
+    let state = measureFor(5, () => -27);
     for (let block = 1; block <= 500; block += 1) {
-      state = stepLoudnessOffset(state, -20, playingAt(-30 + block * 0.02), BLOCK_SEC);
+      state = stepLoudnessOffset(state, -27, playingAt(-30 + block * 0.02), BLOCK_SEC);
     }
-    expect(-20 + loudnessOffsetDb(state)).toBeCloseTo(-20, 6);
+    expect(-20 + loudnessOffsetDb(state)).toBeCloseTo(-27, 6);
   });
 
   it('遅い平均より 40 dB 大きい音が 0.05 秒鳴っても、差は 1.5 dB までしか上がらない', () => {

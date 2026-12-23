@@ -24,6 +24,9 @@ export type LoudnessOffsetConfig = {
   // ごく短い音で、パワーの平均が大きく動かないようにする。今の音圧から測るので、鋭い音が繰り返すときは、音圧が
   // 上がるにつれて抑える値も上がり、実際のパワーの平均に近づく
   maxBlockExcessDb: number;
+  // 最初のブロックの差の上限 (dB)。K 特性で大きくなるのは最大でも約 3.3 dB なので、これより大きい差は、鳴り始めの
+  // 雑音などがフィルターに残ったものとみなす
+  maxInitialOffsetDb: number;
   // 差の下限 (dB)。ほとんど聞こえない低音だけの音を、大きく持ち上げないため
   minOffsetDb: number;
 };
@@ -34,6 +37,7 @@ export const LOUDNESS_OFFSET_CONFIG: LoudnessOffsetConfig = {
   initialMeasuredSec: 1,
   checkpointIntervalSec: 0.5,
   maxBlockExcessDb: 15,
+  maxInitialOffsetDb: 4,
   minOffsetDb: -12,
 };
 
@@ -46,14 +50,15 @@ type OffsetEstimate = {
   predictedShiftDb: number;
   // predictedShiftDb のうち、offsetDb に反映した分 (dB、0 以下)
   appliedShiftDb: number;
+  // 差を求めるために計測した秒数。遅い平均を据え置いている間は数えない。追従モードの間は、続きの音で差を早く
+  // 測り直せるよう、LoudnessOffsetConfig の startupHoldSec までに抑える
+  measuredSec: number;
 };
 
 // 計測を始めた後の状態
 type MeasuredLoudnessOffset = {
   // K 特性を掛けた音のパワーの平均。遅い平均 + 差 に等しい
   weightedMeanSquare: number;
-  // 計測を始めてからの秒数。遅い平均を据え置いている間と、追従モードの間は数えない
-  measuredSec: number;
   // 今の差
   current: OffsetEstimate;
   // 控えた差。新しい方と、その 1 つ前
@@ -80,15 +85,16 @@ const startMeasuring = (
   loudnessDb: number,
   dtSec: number,
   flags: Pick<MeasuredLoudnessOffset, 'wasRising' | 'wasAwaitingRevert'>,
+  config: LoudnessOffsetConfig,
 ): MeasuredLoudnessOffset => {
   const estimate = {
-    offsetDb: weightedLevelDb - loudnessDb,
+    offsetDb: Math.min(config.maxInitialOffsetDb, weightedLevelDb - loudnessDb),
     predictedShiftDb: 0,
     appliedShiftDb: 0,
+    measuredSec: dtSec,
   };
   return {
-    weightedMeanSquare: dbToPower(weightedLevelDb),
-    measuredSec: dtSec,
+    weightedMeanSquare: dbToPower(loudnessDb + estimate.offsetDb),
     current: estimate,
     recentCheckpoint: estimate,
     olderCheckpoint: estimate,
@@ -122,7 +128,9 @@ const keepOffset = (
 // 4. 最初のブロックなら、その値で計測を始める
 // 5. 大きくなる向きの追従モードに入ったら、控えた差のうち古い方に戻す。その値を、大きくなる前の差として覚える。
 //    既に元の値に戻るのを待っている間は、待っている値 (levelsBeforeRise) が変わらないので、覚え直さない
-// 6. 追従モードの間と、計測を始めてから config.startupHoldSec までは、差を保つ
+// 6. 追従モードの間と、計測を始めてから config.startupHoldSec までは、差を保つ。追従モードの後は、別の音源に
+//    切り替わったときに前の音源の差を長く持ち越さないよう、計測を始めた直後と同じ速さで差を測り直す。悲鳴などの
+//    短い音で測り直した差は、2 で元に戻る
 // 7. それ以外は、パワーの平均を更新して差を求める。計測した秒数が時定数より短い間は、最初の差を
 //    config.initialMeasuredSec 秒分とみなした単純な平均にする。最初のブロックの値に長く引きずられないため
 // 設定の変更で遅い平均を置き換えたときは、この関数ではなく applyPredictedOffsetShift で差を保つ。
@@ -144,18 +152,21 @@ export const stepLoudnessOffset = (
     return keepOffset({ ...state, ...flags }, state.beforeRise, loudnessDb);
   }
   if (dropPendingSec > 0) return state;
-  if (state === null) return startMeasuring(weightedLevelDb, loudnessDb, dtSec, flags);
+  if (state === null) return startMeasuring(weightedLevelDb, loudnessDb, dtSec, flags, config);
 
   const next = { ...state, ...flags };
   if (flags.wasRising && !state.wasRising) {
     const beforeRise = state.wasAwaitingRevert ? state.beforeRise : state.olderCheckpoint;
     return { ...keepOffset(next, state.olderCheckpoint, loudnessDb), beforeRise };
   }
-  if (catchUpDirection !== null) return keepOffset(next, state.current, loudnessDb);
+  if (catchUpDirection !== null) {
+    const measuredSec = Math.min(state.current.measuredSec, config.startupHoldSec);
+    return keepOffset(next, { ...state.current, measuredSec }, loudnessDb);
+  }
 
-  const measuredSec = state.measuredSec + dtSec;
+  const measuredSec = state.current.measuredSec + dtSec;
   if (measuredSec < config.startupHoldSec) {
-    return { ...keepOffset(next, state.current, loudnessDb), measuredSec };
+    return keepOffset(next, { ...state.current, measuredSec }, loudnessDb);
   }
   const averagedSec = measuredSec - config.startupHoldSec + config.initialMeasuredSec;
   const weight = Math.max(1 - Math.exp(-dtSec / config.timeConstantSec), dtSec / averagedSec);
@@ -168,8 +179,9 @@ export const stepLoudnessOffset = (
     offsetDb: powerToDb(weightedMeanSquare) - loudnessDb,
     predictedShiftDb: state.current.predictedShiftDb * (1 - weight),
     appliedShiftDb: state.current.appliedShiftDb * (1 - weight),
+    measuredSec,
   };
-  const measured = { ...next, weightedMeanSquare, measuredSec, current };
+  const measured = { ...next, weightedMeanSquare, current };
   const sinceCheckpointSec = state.sinceCheckpointSec + dtSec;
   return sinceCheckpointSec < config.checkpointIntervalSec
     ? { ...measured, sinceCheckpointSec }
@@ -186,6 +198,7 @@ const applyPredictedShift = (estimate: OffsetEstimate, shiftDb: number): OffsetE
   const predictedShiftDb = estimate.predictedShiftDb + shiftDb;
   const appliedShiftDb = Math.min(0, predictedShiftDb);
   return {
+    ...estimate,
     offsetDb: estimate.offsetDb + appliedShiftDb - estimate.appliedShiftDb,
     predictedShiftDb,
     appliedShiftDb,

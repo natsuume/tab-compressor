@@ -1500,6 +1500,52 @@ describe('TabChannelCore: 音圧で揃える', () => {
     }
   });
 
+  // loudDb と quietDb が 0.1 秒ごとに入れ替わる音を流し、最後の補正を返す
+  const feedAlternatingLevels = (
+    core: TabChannelCore,
+    seconds: number,
+    [loudDb, quietDb]: readonly [number, number],
+    curveShape: CurveShapeParams,
+  ): number => {
+    let gainDb = Number.NaN;
+    for (let period = 0; period < Math.round(seconds / 0.2); period += 1) {
+      for (const sourceDb of [loudDb, quietDb]) {
+        const compressedDb = computeOutputDb(sourceDb, curveShape);
+        gainDb =
+          feedChannelSeconds(core, 0.1, sourceDb, { compressedDb }).lastSnapshot?.mixerAutoDb
+          ?? Number.NaN;
+      }
+    }
+    return gainDb;
+  };
+
+  it('強弱のある音から、大きくて強弱の無い音に切り替わったときも、7 秒後には目標の 1 dB 以内で鳴る', () => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions());
+    feedAlternatingLevels(core, 20, [-20, -40], NO_COMPRESSION);
+    const { lastOutput } = feedChannelSeconds(core, 7, -8);
+    expect(Math.abs(outputLevelDb(lastOutput) - -24)).toBeLessThan(1);
+  });
+
+  it('強弱のある音の再生中に、圧縮を強めて戻す操作を 20 回繰り返しても、補正のずれは 2 dB までに収まる', () => {
+    // 強めている間の計測で予測が置き換わるので少しずれるが、繰り返しても大きくなり続けない
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ targetLevelDb: -30 }));
+    const before = feedAlternatingLevels(core, 20, [-10, -30], NO_COMPRESSION);
+    for (let trip = 0; trip < 20; trip += 1) {
+      for (const curveShape of [strong, NO_COMPRESSION]) {
+        core.handleCommand({
+          type: 'set-compressor',
+          autoMakeup: false,
+          manualMakeupGainDb: 0,
+          curveShape,
+          attackMs: 5,
+        });
+        feedAlternatingLevels(core, 0.2, [-10, -30], curveShape);
+      }
+    }
+    const after = feedAlternatingLevels(core, 0.2, [-10, -30], NO_COMPRESSION);
+    expect(Math.abs(after - before)).toBeLessThan(2);
+  });
+
   it('大きな音の途中で Attack だけを速くしても、補正はすぐには上がらない', () => {
     const curveShape: CurveShapeParams = { threshold: -20, knee: 0, ratio: 12 };
     const core = new TabChannelCore(
