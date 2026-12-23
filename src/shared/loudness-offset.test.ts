@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  limitOffsetShiftDb,
   LOUDNESS_OFFSET_CONFIG,
   loudnessOffsetDb,
   type LoudnessOffsetState,
@@ -96,6 +97,33 @@ describe('stepLoudnessOffset と loudnessOffsetDb', () => {
     expect(loudnessOffsetDb(stepLoudnessOffset(state, -28, reverted, BLOCK_SEC))).toBeCloseTo(2, 6);
   });
 
+  it('元の値に戻るのと同時に小さくなる向きの保留が始まっても、差を大きくなる前の値に戻す', () => {
+    const before = measureFor(20, () => -28);
+    const rising = playingAt(-20, { catchUpDirection: 'rising', levelsBeforeRise });
+    let state = stepLoudnessOffset(before, -10, rising, BLOCK_SEC);
+    for (let block = 0; block < 300; block += 1) {
+      state = stepLoudnessOffset(state, -10, playingAt(-15, { levelsBeforeRise }), BLOCK_SEC);
+    }
+    const reverted = playingAt(-30, {
+      dropPendingSec: BLOCK_SEC,
+      levelsBeforeRise: { ...levelsBeforeRise, awaitingRevert: false },
+    });
+    expect(loudnessOffsetDb(stepLoudnessOffset(state, -45, reverted, BLOCK_SEC))).toBeCloseTo(2, 6);
+  });
+
+  it('大きな音の途中でさらに大きくなっても、最初に大きくなる前の差に戻す', () => {
+    const rising = { catchUpDirection: 'rising', levelsBeforeRise } as const;
+    let state = stepLoudnessOffset(measureFor(20, () => -28), -10, playingAt(-20, rising), BLOCK_SEC);
+    for (let block = 0; block < 300; block += 1) {
+      state = stepLoudnessOffset(state, -10, playingAt(-15, { levelsBeforeRise }), BLOCK_SEC);
+    }
+    state = stepLoudnessOffset(state, 0, playingAt(-8, rising), BLOCK_SEC);
+    const reverted = playingAt(-30, {
+      levelsBeforeRise: { ...levelsBeforeRise, awaitingRevert: false },
+    });
+    expect(loudnessOffsetDb(stepLoudnessOffset(state, -28, reverted, BLOCK_SEC))).toBeCloseTo(2, 6);
+  });
+
   it('コンプレッサーの設定を変えて遅い平均を置き換えたときは、差を保つ', () => {
     const state = stepLoudnessOffset(measureFor(5, () => -26), -34, playingAt(-38), BLOCK_SEC);
     expect(loudnessOffsetDb(state)).toBeCloseTo(4, 6);
@@ -107,6 +135,17 @@ describe('stepLoudnessOffset と loudnessOffsetDb', () => {
     expect(loudnessOffsetDb(shifted)).toBeCloseTo(2, 6);
     const continued = stepLoudnessOffset(shifted, -36, playingAt(-38), BLOCK_SEC);
     expect(loudnessOffsetDb(continued)).toBeCloseTo(2, 6);
+  });
+
+  it('圧縮を弱める向きの見積もりは、強めたときの見積もりのうち計測で置き換わっていない分だけ反映する', () => {
+    const measured = measureFor(20, () => -26);
+    expect(limitOffsetShiftDb(measured, -3)).toBe(-3);
+    expect(limitOffsetShiftDb(measured, 3)).toBeCloseTo(0, 9);
+    const strengthened = shiftLoudnessOffset(measured, -30, -3);
+    expect(limitOffsetShiftDb(strengthened, 2)).toBeCloseTo(2, 9);
+    expect(limitOffsetShiftDb(strengthened, 5)).toBeCloseTo(3, 9);
+    // 時定数 (5 秒) だけ計測すると、見積もりの約 63% が計測した値に置き換わる
+    expect(limitOffsetShiftDb(measureFor(5, () => -29, strengthened), 5)).toBeCloseTo(3 * Math.exp(-1), 2);
   });
 
   it('差は下限より小さくならない', () => {

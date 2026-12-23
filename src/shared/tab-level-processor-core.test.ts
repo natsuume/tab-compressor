@@ -1339,6 +1339,35 @@ describe('TabChannelCore: 音圧で揃える', () => {
     }
   });
 
+  it('強弱のある音を止めている間に圧縮を強めて戻す操作を繰り返しても、再開した後の補正は変わらない', () => {
+    const strong: CurveShapeParams = { threshold: -40, knee: 10, ratio: 12 };
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ targetLevelDb: -30 }));
+    const feedAlternating = (seconds: number): number => {
+      let gainDb = Number.NaN;
+      for (let period = 0; period < Math.round(seconds / 0.2); period += 1) {
+        feedChannelSeconds(core, 0.1, -10);
+        gainDb = feedChannelSeconds(core, 0.1, -30).lastSnapshot?.mixerAutoDb ?? Number.NaN;
+      }
+      return gainDb;
+    };
+    const setCurve = (curveShape: CurveShapeParams): void => {
+      core.handleCommand({
+        type: 'set-compressor',
+        autoMakeup: false,
+        manualMakeupGainDb: 0,
+        curveShape,
+        attackMs: 5,
+      });
+    };
+    const before = feedAlternating(20);
+    feedChannelSeconds(core, 4, -100);
+    for (let trip = 0; trip < 5; trip += 1) {
+      setCurve(strong);
+      setCurve(NO_COMPRESSION);
+    }
+    expect(Math.abs(feedAlternating(0.4) - before)).toBeLessThan(1);
+  });
+
   it('Attack が遅く、鳴り始めに圧縮が掛かりきっていない音でも、音圧を大きく見積もらない', () => {
     // 圧縮後は -30 dB になるカーブで、鳴り始めの 0.5 秒だけ圧縮が掛からず -10 dB のまま出てくる
     const curveShape: CurveShapeParams = { threshold: -30, knee: 0, ratio: 1000 };

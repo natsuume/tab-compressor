@@ -27,6 +27,7 @@ import {
 import { dbToLinear, linearToDb, meanSquareToDb } from './level-math';
 import type { MeanSquareMeter } from './k-weighting';
 import {
+  limitOffsetShiftDb,
   loudnessOffsetDb,
   type LoudnessOffsetState,
   shiftLoudnessOffset,
@@ -562,13 +563,14 @@ export class TabChannelCore {
     );
     const autoMakeupShiftDb = nextAutoMakeupState.gainDb - this.autoMakeupState.gainDb;
     // 音圧は音の大きい部分でほぼ決まるので、強弱が縮んで音圧との差が小さくなる分を、大きい部分の音量での変化から
-    // 見積もる。圧縮を弱める向きでは差を変えない。実際のコンプレッサーは音が小さくなった後もしばらく圧縮を続けるので、
-    // カーブから求めるほど強弱は縮んでおらず、見積もると差を大きくしすぎる (Chrome での計測では 6 dB ほど小さく鳴る)
+    // 見積もる。圧縮を弱める向きの扱いは limitOffsetShiftDb を参照
     // Attack が遅いほど、大きい部分は圧縮される前に終わり、強弱が縮まないので、見積もりを小さくする
     const loudPartInputDb = inputLoudnessDb + loudnessOffsetDb(this.sourceOffsetState);
     const compressedPartRatio = Math.max(0, 1 - this.attackMs / LOUD_PART_DURATION_MS);
-    const offsetShiftDb =
-      Math.min(0, levelShiftAt(loudPartInputDb) - levelShiftDb) * compressedPartRatio;
+    const offsetShiftDb = limitOffsetShiftDb(
+      this.loudnessOffsetState,
+      (levelShiftAt(loudPartInputDb) - levelShiftDb) * compressedPartRatio,
+    );
     this.autoBalanceGainDb = compensateSettingChange(
       this.autoBalanceGainDb,
       levelShiftDb + autoMakeupShiftDb + offsetShiftDb,
