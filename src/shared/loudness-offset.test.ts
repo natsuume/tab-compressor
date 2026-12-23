@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
-  limitOffsetShiftDb,
+  applyPredictedOffsetShift,
   LOUDNESS_OFFSET_CONFIG,
   loudnessOffsetDb,
   type LoudnessOffsetState,
-  shiftLoudnessOffset,
+  predictLoudnessOffsetShift,
   stepLoudnessOffset,
 } from './loudness-offset';
 import {
@@ -129,23 +129,38 @@ describe('stepLoudnessOffset と loudnessOffsetDb', () => {
     expect(loudnessOffsetDb(state)).toBeCloseTo(4, 6);
   });
 
-  it('shiftLoudnessOffset は差を指定した分だけ変え、続きの計測にも引き継ぐ', () => {
-    expect(shiftLoudnessOffset(null, -30, -2)).toBeNull();
-    const shifted = shiftLoudnessOffset(measureFor(5, () => -26), -38, -2);
-    expect(loudnessOffsetDb(shifted)).toBeCloseTo(2, 6);
-    const continued = stepLoudnessOffset(shifted, -36, playingAt(-38), BLOCK_SEC);
-    expect(loudnessOffsetDb(continued)).toBeCloseTo(2, 6);
-  });
+  describe('コンプレッサーの設定を変えたときの予測', () => {
+    const change = (state: LoudnessOffsetState, shiftDb: number): LoudnessOffsetState =>
+      applyPredictedOffsetShift(predictLoudnessOffsetShift(state, shiftDb));
 
-  it('圧縮を弱める向きの見積もりは、強めたときの見積もりのうち計測で置き換わっていない分だけ反映する', () => {
-    const measured = measureFor(20, () => -26);
-    expect(limitOffsetShiftDb(measured, -3)).toBe(-3);
-    expect(limitOffsetShiftDb(measured, 3)).toBeCloseTo(0, 9);
-    const strengthened = shiftLoudnessOffset(measured, -30, -3);
-    expect(limitOffsetShiftDb(strengthened, 2)).toBeCloseTo(2, 9);
-    expect(limitOffsetShiftDb(strengthened, 5)).toBeCloseTo(3, 9);
-    // 時定数 (5 秒) だけ計測すると、見積もりの約 63% が計測した値に置き換わる
-    expect(limitOffsetShiftDb(measureFor(5, () => -29, strengthened), 5)).toBeCloseTo(3 * Math.exp(-1), 2);
+    it('圧縮を強めたとき (負) だけ差に反映し、続きの計測にも引き継ぐ', () => {
+      const measured = measureFor(5, () => -26);
+      expect(change(null, -2)).toBeNull();
+      expect(loudnessOffsetDb(change(measured, 3))).toBeCloseTo(4, 6);
+      const strengthened = change(measured, -2);
+      expect(loudnessOffsetDb(strengthened)).toBeCloseTo(2, 6);
+      const continued = stepLoudnessOffset(strengthened, -36, playingAt(-38), BLOCK_SEC);
+      expect(loudnessOffsetDb(continued)).toBeCloseTo(2, 6);
+    });
+
+    it.each([
+      [[-3, 3]],
+      [[3, -3]],
+      [[-3, 1, 2]],
+      [[2, -5, 3]],
+      [[-3, 3, -3, 3, -3, 3]],
+    ])('変更の合計が 0 になれば (%o)、差は元の値に戻る', (shifts) => {
+      const measured = measureFor(5, () => -26);
+      expect(loudnessOffsetDb(shifts.reduce(change, measured))).toBeCloseTo(4, 6);
+    });
+
+    it('計測した値に置き換わった分の予測は、元に戻しても取り消さない', () => {
+      const strengthened = change(measureFor(20, () => -26), -3);
+      const remeasured = measureFor(5, () => -29, strengthened);
+      expect(loudnessOffsetDb(remeasured)).toBeCloseTo(1, 2);
+      // 時定数 (5 秒) だけ計測したので、取り消すのは 3 dB の約 37% だけ
+      expect(loudnessOffsetDb(change(remeasured, 3))).toBeCloseTo(1 + 3 * Math.exp(-1), 1);
+    });
   });
 
   it('差は下限より小さくならない', () => {

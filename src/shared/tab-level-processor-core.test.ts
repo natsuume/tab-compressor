@@ -1339,8 +1339,16 @@ describe('TabChannelCore: 音圧で揃える', () => {
     }
   });
 
-  it('強弱のある音を止めている間に圧縮を強めて戻す操作を繰り返しても、再開した後の補正は変わらない', () => {
-    const strong: CurveShapeParams = { threshold: -40, knee: 10, ratio: 12 };
+  const strong: CurveShapeParams = { threshold: -40, knee: 10, ratio: 12 };
+  const strongFast = { curveShape: strong, attackMs: 5 };
+  const strongSlow = { curveShape: strong, attackMs: 300 };
+  const originalFast = { curveShape: NO_COMPRESSION, attackMs: 5 };
+  const originalSlow = { curveShape: NO_COMPRESSION, attackMs: 300 };
+  it.each([
+    { name: '圧縮を強めて戻す', changes: [strongFast, originalFast] },
+    { name: '圧縮を強め、Attack も遅くして戻す', changes: [strongFast, originalSlow] },
+    { name: '圧縮を強め、Attack だけ遅くしてから戻す', changes: [strongFast, strongSlow, originalFast] },
+  ])('強弱のある音を止めている間に、$name 操作を繰り返しても、再開した後の補正は変わらない', ({ changes }) => {
     const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ targetLevelDb: -30 }));
     const feedAlternating = (seconds: number): number => {
       let gainDb = Number.NaN;
@@ -1350,20 +1358,17 @@ describe('TabChannelCore: 音圧で揃える', () => {
       }
       return gainDb;
     };
-    const setCurve = (curveShape: CurveShapeParams): void => {
-      core.handleCommand({
-        type: 'set-compressor',
-        autoMakeup: false,
-        manualMakeupGainDb: 0,
-        curveShape,
-        attackMs: 5,
-      });
-    };
     const before = feedAlternating(20);
     feedChannelSeconds(core, 4, -100);
     for (let trip = 0; trip < 5; trip += 1) {
-      setCurve(strong);
-      setCurve(NO_COMPRESSION);
+      for (const change of changes) {
+        core.handleCommand({
+          type: 'set-compressor',
+          autoMakeup: false,
+          manualMakeupGainDb: 0,
+          ...change,
+        });
+      }
     }
     expect(Math.abs(feedAlternating(0.4) - before)).toBeLessThan(1);
   });

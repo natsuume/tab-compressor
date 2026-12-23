@@ -47,8 +47,11 @@ type MeasuredLoudnessOffset = {
   olderCheckpointDb: number;
   // 新しい方の差を控えてから平均した秒数
   sinceCheckpointSec: number;
-  // 圧縮を強めたときに見積もって変えた差のうち、まだ計測で置き換わっていない分 (dB、0 以下)
-  estimatedShiftDb: number;
+  // コンプレッサーの設定の変更で差が変わると予測した量の合計のうち、まだ計測で置き換わっていない分 (dB)。
+  // 圧縮を強めると負、弱めると正の向きに動き、元の設定に戻せば 0 に戻る
+  predictedShiftDb: number;
+  // predictedShiftDb のうち、offsetDb に反映した分 (dB、0 以下)
+  appliedShiftDb: number;
   // 大きくなる向きの追従モードに入る前の差。大きな音が終わって遅い平均が元の値に戻ったら、この差に戻す
   offsetBeforeRiseDb: number;
   // 最後のブロックで、大きくなる向きの追従モードだったか
@@ -78,7 +81,8 @@ const startMeasuring = (
     recentCheckpointDb: offsetDb,
     olderCheckpointDb: offsetDb,
     sinceCheckpointSec: 0,
-    estimatedShiftDb: 0,
+    predictedShiftDb: 0,
+    appliedShiftDb: 0,
     offsetBeforeRiseDb: offsetDb,
     ...flags,
   };
@@ -147,14 +151,15 @@ export const stepLoudnessOffset = (
   const weightedMeanSquare =
     state.weightedMeanSquare + weight * (blockPower - state.weightedMeanSquare);
   const offsetDb = powerToDb(weightedMeanSquare) - loudnessDb;
-  const estimatedShiftDb = state.estimatedShiftDb * (1 - weight);
   const next = {
     ...current,
     weightedMeanSquare,
     measuredSec,
     loudnessDb,
     offsetDb,
-    estimatedShiftDb,
+    // 予測は、計測した値がパワーの平均に入った分だけ薄れる
+    predictedShiftDb: state.predictedShiftDb * (1 - weight),
+    appliedShiftDb: state.appliedShiftDb * (1 - weight),
   };
   const sinceCheckpointSec = state.sinceCheckpointSec + dtSec;
   return sinceCheckpointSec < config.checkpointIntervalSec
@@ -167,29 +172,28 @@ export const stepLoudnessOffset = (
     };
 };
 
-// コンプレッサーの設定を変えたときに、カーブから見積もった差の変化 curveShiftDb (dB) のうち、反映する分を返す。
-// - 圧縮を強める向き (0 以下) は、そのまま反映する
-// - 圧縮を弱める向きは、強めたときに見積もった分のうち、まだ計測で置き換わっていない分だけを取り消す。強めて戻す
-//   操作を繰り返しても、差が元の値からずれていかないようにするため。それより大きくはしない。実際のコンプレッサーは
-//   音が小さくなった後もしばらく圧縮を続けるので、カーブから求めるほど強弱は縮んでおらず、見積もると差を大きく
-//   しすぎる (Chrome での計測では 6 dB ほど小さく鳴る)
-export const limitOffsetShiftDb = (state: LoudnessOffsetState, curveShiftDb: number): number =>
-  curveShiftDb <= 0 ? curveShiftDb : Math.min(curveShiftDb, -(state?.estimatedShiftDb ?? 0));
-
-// コンプレッサーの設定を変えて、遅い平均が loudnessDb に、差が offsetShiftDb だけ変わると見積もったときに、
-// 状態へ反映する。控えた差と、大きくなる前の差も同じだけ変える。
-export const shiftLoudnessOffset = (
+// コンプレッサーの設定を変えて、差が shiftDb (dB) だけ変わると予測したことを記録する。差はまだ変えない。
+export const predictLoudnessOffsetShift = (
   state: LoudnessOffsetState,
-  loudnessDb: number,
-  offsetShiftDb: number,
+  shiftDb: number,
 ): LoudnessOffsetState =>
-  state === null
-    ? null
-    : {
-      ...keepOffset(state, state.offsetDb + offsetShiftDb, loudnessDb),
-      estimatedShiftDb: Math.min(0, state.estimatedShiftDb + offsetShiftDb),
-      offsetBeforeRiseDb: state.offsetBeforeRiseDb + offsetShiftDb,
-    };
+  state === null ? null : { ...state, predictedShiftDb: state.predictedShiftDb + shiftDb };
+
+// 記録した予測を差に反映する。控えた差と、大きくなる前の差も同じだけ変える。
+// 反映するのは、予測の合計が負 (圧縮を強めた) の分だけにする。実際のコンプレッサーは音が小さくなった後もしばらく
+// 圧縮を続けるので、カーブから求めるほど強弱は縮んでおらず、弱めたときにも反映すると差を大きくしすぎる
+// (Chrome での計測では 6 dB ほど小さく鳴る)。反映しない分も記録しておくので、弱めてから元に戻したときも、
+// 強めてから元に戻したときも、差は元の値に戻る。
+export const applyPredictedOffsetShift = (state: LoudnessOffsetState): LoudnessOffsetState => {
+  if (state === null) return null;
+  const appliedShiftDb = Math.min(0, state.predictedShiftDb);
+  const changeDb = appliedShiftDb - state.appliedShiftDb;
+  return {
+    ...keepOffset(state, state.offsetDb + changeDb, state.loudnessDb),
+    appliedShiftDb,
+    offsetBeforeRiseDb: state.offsetBeforeRiseDb + changeDb,
+  };
+};
 
 // 遅い平均に足すと音圧になる差 (dB) を返す。未計測なら 0。
 export const loudnessOffsetDb = (
