@@ -73,6 +73,19 @@ describe('stepLoudnessOffset と loudnessOffsetDb', () => {
     expect(loudnessOffsetDb(measureFor(0.05, () => 10, settled))).toBeLessThan(1.5);
   });
 
+  it('遅い平均より 30 dB 大きい音が 10 回に 1 回繰り返すときは、差がパワーの平均まで上がる', () => {
+    // 10% が 0 dB、残りが -60 dB。パワーの平均は -10 dB で、遅い平均 (-30 dB) との差は 20 dB
+    const state = measureFor(30, (sec) => (Math.round(sec / BLOCK_SEC) % 10 === 0 ? 0 : -60));
+    expect(Math.abs(loudnessOffsetDb(state) - 20)).toBeLessThan(1);
+  });
+
+  it('大きくなり始めてから追従モードに入るまでの間に設定を変えても、大きくなる前の差に戻す', () => {
+    const raised = measureFor(0.4, () => -15, measureFor(20, () => -30));
+    const changed = shiftLoudnessOffset(raised, -30, { currentDb: 0, beforeRiseDb: 0 });
+    const rising = playingAt(-29, { catchUpDirection: 'rising', levelsBeforeRise });
+    expect(loudnessOffsetDb(stepLoudnessOffset(changed, -15, rising, BLOCK_SEC))).toBeCloseTo(0, 6);
+  });
+
   it('大きくなる向きの追従モードに入ったら、0.5 秒以上前の差に戻し、追従モードの間は保つ', () => {
     const raised = measureFor(0.4, () => -15, measureFor(20, () => -30));
     expect(loudnessOffsetDb(raised)).toBeGreaterThan(1);

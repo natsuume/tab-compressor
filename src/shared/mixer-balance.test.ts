@@ -893,9 +893,12 @@ describe('levelsMatchingGain', () => {
   };
   const loud = settledState(-10, { inputLoudnessDb: -5, levelsBeforeRise });
 
+  // 遅い平均と大きくなる前の音量で、目標の音量が同じとき
+  const sameTarget = (targetDb: number) => ({ averageDb: targetDb, beforeRiseDb: targetDb });
+
   it('大きな音に補正が追いついていない間は、大きくなる前の音量を返す', () => {
     // 目標 -24 dB に必要な補正は、大きな音では -14 dB
-    expect(levelsMatchingGain(loud, 3, -24)).toMatchObject({ loudnessDb: -30, inputLoudnessDb: -28 });
+    expect(levelsMatchingGain(loud, 3, sameTarget(-24))).toMatchObject({ loudnessDb: -30, inputLoudnessDb: -28 });
   });
 
   it('大きな音と元の音の差が小さく、補正が両方に合っていれば、大きくなる前の音量を返す', () => {
@@ -904,14 +907,14 @@ describe('levelsMatchingGain', () => {
       inputLoudnessDb: -5,
       levelsBeforeRise: { ...levelsBeforeRise, loudnessDb: -20 },
     });
-    expect(levelsMatchingGain(compressed, -8, -24)).toMatchObject({ loudnessDb: -20 });
+    expect(levelsMatchingGain(compressed, -8, sameTarget(-24))).toMatchObject({ loudnessDb: -20 });
   });
 
   it('大きな音に補正が追いついたか、覚えた値に戻し終えていれば、遅い平均を返す', () => {
     const average = { loudnessDb: -10, inputLoudnessDb: -5 };
-    expect(levelsMatchingGain(loud, -13.5, -24)).toEqual(average);
+    expect(levelsMatchingGain(loud, -13.5, sameTarget(-24))).toEqual(average);
     const reverted = { ...loud, levelsBeforeRise: { ...levelsBeforeRise, awaitingRevert: false } };
-    expect(levelsMatchingGain(reverted, 3, -24)).toEqual(average);
+    expect(levelsMatchingGain(reverted, 3, sameTarget(-24))).toEqual(average);
   });
 
   it('大きな音に必要な補正が下限を下回るときは、補正が下限に届いていれば遅い平均を返す', () => {
@@ -921,11 +924,22 @@ describe('levelsMatchingGain', () => {
       inputLoudnessDb: -5,
       levelsBeforeRise: { ...levelsBeforeRise, loudnessDb: -45 },
     });
-    expect(levelsMatchingGain(quietTarget, MIXER_CONFIG.minAutoGainDb, -50)).toEqual(average);
+    expect(levelsMatchingGain(quietTarget, MIXER_CONFIG.minAutoGainDb, sameTarget(-50))).toEqual(average);
+  });
+
+  it('音圧との差が音によって違うときは、それぞれの目標で比べる', () => {
+    // 大きな音の目標は -24 dB で、必要な補正は -14 dB。大きくなる前の音の目標は -44 dB で、必要な補正も -14 dB
+    expect(levelsMatchingGain(loud, -14, { averageDb: -24, beforeRiseDb: -44 })).toMatchObject({
+      loudnessDb: -30,
+    });
+    // 大きな音の目標が -34 dB なら必要な補正は -24 dB。-24 dB に届いた補正は、大きな音に合っている
+    expect(levelsMatchingGain(loud, -24, { averageDb: -34, beforeRiseDb: -24 })).toMatchObject({
+      loudnessDb: -10,
+    });
   });
 
   it('未計測なら null を返す', () => {
-    expect(levelsMatchingGain(INITIAL_TAB_LOUDNESS_STATE, 0, -24)).toBeNull();
+    expect(levelsMatchingGain(INITIAL_TAB_LOUDNESS_STATE, 0, sameTarget(-24))).toBeNull();
   });
 });
 

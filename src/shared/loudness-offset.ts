@@ -20,8 +20,9 @@ export type LoudnessOffsetConfig = {
   // 大きくなる向きの追従モードに入ったときに戻す差を、控える間隔 (秒)。この 1〜2 倍の秒数だけ前の差に戻す。
   // 音量が変わり始めてから追従モードに入るまでの約 0.5 秒以上にする
   checkpointIntervalSec: number;
-  // 1 ブロックのパワーを、遅い平均からこの dB だけ大きい値までに抑える。追従モードに入らないごく短い音で、
-  // パワーの平均が大きく動かないようにする
+  // 1 ブロックのパワーを、今の音圧 (遅い平均 + 差) からこの dB だけ大きい値までに抑える。追従モードに入らない
+  // ごく短い音で、パワーの平均が大きく動かないようにする。今の音圧から測るので、鋭い音が繰り返すときは、音圧が
+  // 上がるにつれて抑える値も上がり、実際のパワーの平均に近づく
   maxBlockExcessDb: number;
   // 差の下限 (dB)。ほとんど聞こえない低音だけの音を、大きく持ち上げないため
   minOffsetDb: number;
@@ -158,7 +159,8 @@ export const stepLoudnessOffset = (
   }
   const averagedSec = measuredSec - config.startupHoldSec + config.initialMeasuredSec;
   const weight = Math.max(1 - Math.exp(-dtSec / config.timeConstantSec), dtSec / averagedSec);
-  const blockPower = dbToPower(Math.min(weightedLevelDb, loudnessDb + config.maxBlockExcessDb));
+  const maxBlockLevelDb = powerToDb(state.weightedMeanSquare) + config.maxBlockExcessDb;
+  const blockPower = dbToPower(Math.min(weightedLevelDb, maxBlockLevelDb));
   const weightedMeanSquare =
     state.weightedMeanSquare + weight * (blockPower - state.weightedMeanSquare);
   // 予測は、計測した値がパワーの平均に入った分だけ薄れる
@@ -212,6 +214,10 @@ export const shiftLoudnessOffset = (
     ? null
     : {
       ...keepOffset(state, applyPredictedShift(state.current, shift.currentDb), loudnessDb),
+      // 大きくなり始めた直後かもしれないので、控えた差は今の差で置き換えず、同じ予測を反映して残す
+      recentCheckpoint: applyPredictedShift(state.recentCheckpoint, shift.currentDb),
+      olderCheckpoint: applyPredictedShift(state.olderCheckpoint, shift.currentDb),
+      sinceCheckpointSec: state.sinceCheckpointSec,
       beforeRise: applyPredictedShift(state.beforeRise, shift.beforeRiseDb),
     };
 

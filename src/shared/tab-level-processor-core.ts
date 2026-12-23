@@ -52,6 +52,7 @@ import {
   stepAutoBalanceGain,
   stepEffectiveOtherWeightSquare,
   stepTabLoudness,
+  type LoudnessLevels,
   type TabLoudnessState,
 } from './mixer-balance';
 import { DEFAULT_MIXER_RATIO_PERCENT, ratioPercentToWeight } from './tab-mixer';
@@ -563,15 +564,38 @@ export class TabChannelCore {
     }
   }
 
+  // 自動補正がいま合っている音 (levelsMatchingGain) の音量と、その音の音圧との差を求める関数を返す。
+  // 未計測なら null
+  private levelsAndOffsetMatchingGain(): {
+    levels: LoudnessLevels;
+    offsetDbOf: (state: LoudnessOffsetState) => number;
+  } | null {
+    const targetDb = this.targetLevelDb - this.autoMakeupState.gainDb;
+    const levels = levelsMatchingGain(this.loudnessState, this.autoBalanceGainDb, {
+      averageDb: targetDb - loudnessOffsetDb(this.loudnessOffsetState),
+      beforeRiseDb: targetDb - loudnessOffsetBeforeRiseDb(this.loudnessOffsetState),
+    });
+    if (levels === null) return null;
+    const matchesBeforeRise = levels === this.loudnessState.levelsBeforeRise;
+    return {
+      levels,
+      offsetDbOf: (state) =>
+        matchesBeforeRise ? loudnessOffsetBeforeRiseDb(state) : loudnessOffsetDb(state),
+    };
+  }
+
   // Attack だけを変えたときに、音圧との差が変わる分を差に反映し、自動補正で打ち消す。
   private applyAttackChange(offsetShift: PredictedOffsetShift): void {
     const { loudnessDb } = this.loudnessState;
-    if (loudnessDb === null) return;
+    const matching = this.levelsAndOffsetMatchingGain();
+    if (loudnessDb === null || matching === null) return;
+    const { levels, offsetDbOf } = matching;
     const nextOffsetState = shiftLoudnessOffset(this.loudnessOffsetState, loudnessDb, offsetShift);
+    const offsetDb = offsetDbOf(this.loudnessOffsetState);
     this.autoBalanceGainDb = compensateSettingChange(
       this.autoBalanceGainDb,
-      loudnessOffsetDb(nextOffsetState) - loudnessOffsetDb(this.loudnessOffsetState),
-      this.neededAutoBalanceGainDb(),
+      offsetDbOf(nextOffsetState) - offsetDb,
+      this.targetLevelDb - this.autoMakeupState.gainDb - offsetDb - levels.loudnessDb,
       autoGainUpperLimitDb(this.loudnessState),
     );
     this.loudnessOffsetState = nextOffsetState;
@@ -590,16 +614,12 @@ export class TabChannelCore {
       this.maxGainReductionDb = this.lastAppliedGain.gainReductionDb;
       this.resumedAfterSilence = false;
     }
-    const levels = levelsMatchingGain(
-      this.loudnessState,
-      this.autoBalanceGainDb,
-      this.targetBeforeMakeupDb(),
-    );
-    if (levels === null) {
+    const matching = this.levelsAndOffsetMatchingGain();
+    if (matching === null) {
       this.curveShapeBeforeMeasurement ??= previous;
       return;
     }
-    const { inputLoudnessDb, loudnessDb } = levels;
+    const { levels: { inputLoudnessDb, loudnessDb }, offsetDbOf } = matching;
     if (!this.isPlayingNow()) this.loudnessEstimated = true;
     // 音量が大きく変わった直後と、短い大きな音の前の値を覚えている間は、平均に変わる前と後の音が混ざっていて、
     // 圧縮量の比を正しく求められない。小さくなる向きの保留中は、平均を据え置いているので求められる
@@ -632,18 +652,12 @@ export class TabChannelCore {
           nextLoudnessState.loudnessDb,
           offsetShift,
         );
-    // 自動補正が大きくなる前の音量に合っているときは、差も大きくなる前の値を使う
-    const matchingOffsetDb =
-      levels === this.loudnessState.levelsBeforeRise ? loudnessOffsetBeforeRiseDb : loudnessOffsetDb;
-    const offsetShiftDb =
-      matchingOffsetDb(nextOffsetState) - matchingOffsetDb(this.loudnessOffsetState);
+    const offsetDb = offsetDbOf(this.loudnessOffsetState);
+    const offsetShiftDb = offsetDbOf(nextOffsetState) - offsetDb;
     this.autoBalanceGainDb = compensateSettingChange(
       this.autoBalanceGainDb,
       levelShiftDb + autoMakeupShiftDb + offsetShiftDb,
-      this.targetLevelDb
-      - this.autoMakeupState.gainDb
-      - matchingOffsetDb(this.loudnessOffsetState)
-      - loudnessDb,
+      this.targetLevelDb - this.autoMakeupState.gainDb - offsetDb - loudnessDb,
       autoGainUpperLimitDb(this.loudnessState),
     );
     this.loudnessState = nextLoudnessState;
