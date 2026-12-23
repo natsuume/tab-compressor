@@ -1287,6 +1287,23 @@ describe('TabChannelCore: 音圧で揃える', () => {
     expect(feedSine(createKWeightedCore(), 8, frequencyHz, () => -20)).toBeCloseTo(-24, 0);
   });
 
+  it('短い音が約 43 ms ごとに繰り返す音の鳴り始めでも、1 秒後に目標の 1 dB 以内で鳴る', () => {
+    // 16 クォンタムのうち最初の 2 つだけが大きい音。40 ms の窓の音量はほぼ一定だが、クォンタムごとのパワーは
+    // 50 dB 変わり、計測を始めるブロック (鳴り始めから 17 個後) は大きい音に当たる
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions());
+    feedChannelSeconds(core, 0.5, -100);
+    const powers: number[] = [];
+    for (let q = 0; q < Math.round(SAMPLE_RATE / QUANTUM); q += 1) {
+      const input = makeConstantStereo(dbToLinear(q % 16 < 2 ? -10 : -60));
+      const out = makeOutputStereo();
+      core.processQuantum(input, input, out);
+      powers.push(measureMultiChannelStats(out).meanSquare);
+    }
+    const tail = powers.slice(-48);
+    const levelDb = meanSquareToDb(tail.reduce((sum, power) => sum + power, 0) / tail.length);
+    expect(Math.abs(levelDb - -24)).toBeLessThan(1);
+  });
+
   it('強弱のある音 (-14 dB と -26 dB が 0.1 秒ごと) も、同じ音圧に揃える', () => {
     const loudness = feedSine(createKWeightedCore(), 12, 1000, (sec) =>
       Math.floor(sec / 0.1) % 2 === 0 ? -14 : -26);

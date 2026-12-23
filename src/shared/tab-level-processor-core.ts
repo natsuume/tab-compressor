@@ -277,6 +277,8 @@ export class TabChannelCore {
   private readonly preDelayBlocks: number;
   private readonly sourceEnergyRing: BlockEnergyRing;
   private readonly compressedEnergyRing: BlockEnergyRing;
+  // 圧縮後の音の、聞こえやすさで重み付けしたパワー。compressedEnergyRing と同じ窓で平均する
+  private readonly weightedEnergyRing: BlockEnergyRing;
 
   private ratioPercent: number;
   private autoBalance: boolean;
@@ -355,6 +357,7 @@ export class TabChannelCore {
     );
     this.sourceEnergyRing = new BlockEnergyRing(this.windowBlocks, this.preDelayBlocks);
     this.compressedEnergyRing = new BlockEnergyRing(this.windowBlocks);
+    this.weightedEnergyRing = new BlockEnergyRing(this.windowBlocks);
 
     this.ratioPercent = options.ratioPercent;
     this.autoBalance = options.autoBalance;
@@ -417,6 +420,7 @@ export class TabChannelCore {
         this.windowAboveGateBlocks = 0;
         this.sourceEnergyRing.reset();
         this.compressedEnergyRing.reset();
+        this.weightedEnergyRing.reset();
         this.group.updateChannel(this.tabId, 1, false);
         break;
       }
@@ -645,11 +649,12 @@ export class TabChannelCore {
     this.sourceEnergyRing.push(sourceStats.meanSquare);
     this.compressedEnergyRing.push(measureMultiChannelStats(compressedChannels).meanSquare);
     // フィルターの状態が途切れないよう、音が出ているかに関わらず毎回測る
-    const weightedMeanSquare = this.measureWeightedMeanSquare(compressedChannels);
+    this.weightedEnergyRing.push(this.measureWeightedMeanSquare(compressedChannels));
 
     // 圧縮前の窓は先読み遅延の分だけ遅らせる。遅らせた窓にまだ音が無い間は無音として扱う
     const sourceMeanSquare = this.sourceEnergyRing.average(this.preDelayBlocks) ?? 0;
     const compressedMeanSquare = this.compressedEnergyRing.average() ?? 0;
+    const weightedMeanSquare = this.weightedEnergyRing.average() ?? 0;
     const sourceDb = meanSquareToDb(sourceMeanSquare);
     // 計測した音量が無い間に変えたカーブの分は、音量を計測できた時点でまとめて反映する。それまでに動かすと、
     // 自動 Makeup が上がった分だけ自動補正が下がる
@@ -719,7 +724,7 @@ export class TabChannelCore {
     );
     this.sourceOffsetState = stepLoudnessOffset(
       this.sourceOffsetState,
-      balanceLevelDb === null ? null : meanSquareToDb(sourceStats.meanSquare),
+      balanceLevelDb === null ? null : sourceDb,
       { ...this.loudnessState, loudnessDb: this.loudnessState.inputLoudnessDb },
       dtSec,
     );

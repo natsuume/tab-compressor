@@ -58,7 +58,43 @@ type MeasuredLoudnessOffset = {
 // 未計測なら null
 export type LoudnessOffsetState = MeasuredLoudnessOffset | null;
 
-// TODO: 以下の 3 つの関数は未実装 (差を常に 0 dB とする)
+const dbToPower = (db: number): number => 10 ** (db / 10);
+const powerToDb = (power: number): number => 10 * Math.log10(Math.max(power, Number.MIN_VALUE));
+
+const startMeasuring = (
+  weightedLevelDb: number,
+  loudnessDb: number,
+  dtSec: number,
+  flags: Pick<MeasuredLoudnessOffset, 'wasRising' | 'wasAwaitingRevert'>,
+): MeasuredLoudnessOffset => {
+  const offsetDb = weightedLevelDb - loudnessDb;
+  return {
+    weightedMeanSquare: dbToPower(weightedLevelDb),
+    measuredSec: dtSec,
+    loudnessDb,
+    offsetDb,
+    recentCheckpointDb: offsetDb,
+    olderCheckpointDb: offsetDb,
+    sinceCheckpointSec: 0,
+    offsetBeforeRiseDb: offsetDb,
+    ...flags,
+  };
+};
+
+// 遅い平均を平均以外の方法で動かしたブロックで、差を offsetDb にし、パワーの平均を遅い平均 + 差に合わせる。
+const keepOffset = (
+  state: MeasuredLoudnessOffset,
+  offsetDb: number,
+  loudnessDb: number,
+): MeasuredLoudnessOffset => ({
+  ...state,
+  offsetDb,
+  loudnessDb,
+  weightedMeanSquare: dbToPower(loudnessDb + offsetDb),
+  recentCheckpointDb: offsetDb,
+  olderCheckpointDb: offsetDb,
+  sinceCheckpointSec: 0,
+});
 
 // 計測値 1 ブロック分で状態を更新し、新しい状態オブジェクトを返す (引数は変更しない)。
 // weightedLevelDb は、今回のブロックの K 特性を掛けた音量 (dB)。計測できなければ null。
@@ -73,24 +109,65 @@ export type LoudnessOffsetState = MeasuredLoudnessOffset | null;
 //    単純な平均にする。最初のブロックの値に長く引きずられないため
 export const stepLoudnessOffset = (
   state: LoudnessOffsetState,
-  _weightedLevelDb: number | null,
-  _loudness: TabLoudnessState,
-  _dtSec: number,
-  _config: LoudnessOffsetConfig = LOUDNESS_OFFSET_CONFIG,
+  weightedLevelDb: number | null,
+  loudness: TabLoudnessState,
+  dtSec: number,
+  config: LoudnessOffsetConfig = LOUDNESS_OFFSET_CONFIG,
 ): LoudnessOffsetState => {
-  return state;
+  const { loudnessDb, silentSec, dropPendingSec, catchUpDirection, levelsBeforeRise } = loudness;
+  if (weightedLevelDb === null || loudnessDb === null || silentSec > 0 || dropPendingSec > 0) {
+    return state;
+  }
+  const flags = {
+    wasRising: catchUpDirection === 'rising',
+    wasAwaitingRevert: levelsBeforeRise?.awaitingRevert === true,
+  };
+  if (state === null) return startMeasuring(weightedLevelDb, loudnessDb, dtSec, flags);
+  const current = { ...state, ...flags };
+
+  const reverted = state.wasAwaitingRevert && levelsBeforeRise?.awaitingRevert === false;
+  if (reverted) return keepOffset(current, state.offsetBeforeRiseDb, loudnessDb);
+  if (flags.wasRising && !state.wasRising) {
+    const offsetBeforeRiseDb = state.olderCheckpointDb;
+    return { ...keepOffset(current, offsetBeforeRiseDb, loudnessDb), offsetBeforeRiseDb };
+  }
+  const replaced = Math.abs(loudnessDb - state.loudnessDb) > config.replacedLoudnessStepDb;
+  if (catchUpDirection !== null || replaced) return keepOffset(current, state.offsetDb, loudnessDb);
+
+  const measuredSec = state.measuredSec + dtSec;
+  const weight = Math.max(1 - Math.exp(-dtSec / config.timeConstantSec), dtSec / measuredSec);
+  const blockPower = dbToPower(Math.min(weightedLevelDb, loudnessDb + config.maxBlockExcessDb));
+  const weightedMeanSquare =
+    state.weightedMeanSquare + weight * (blockPower - state.weightedMeanSquare);
+  const offsetDb = powerToDb(weightedMeanSquare) - loudnessDb;
+  const next = { ...current, weightedMeanSquare, measuredSec, loudnessDb, offsetDb };
+  const sinceCheckpointSec = state.sinceCheckpointSec + dtSec;
+  return sinceCheckpointSec < config.checkpointIntervalSec
+    ? { ...next, sinceCheckpointSec }
+    : {
+      ...next,
+      sinceCheckpointSec: 0,
+      recentCheckpointDb: offsetDb,
+      olderCheckpointDb: state.recentCheckpointDb,
+    };
 };
 
 // コンプレッサーの設定を変えて、遅い平均が loudnessDb に、差が offsetShiftDb だけ変わると見積もったときに、
 // 状態へ反映する。控えた差と、大きくなる前の差も同じだけ変える。
 export const shiftLoudnessOffset = (
   state: LoudnessOffsetState,
-  _loudnessDb: number,
-  _offsetShiftDb: number,
-): LoudnessOffsetState => state;
+  loudnessDb: number,
+  offsetShiftDb: number,
+): LoudnessOffsetState =>
+  state === null
+    ? null
+    : {
+      ...keepOffset(state, state.offsetDb + offsetShiftDb, loudnessDb),
+      offsetBeforeRiseDb: state.offsetBeforeRiseDb + offsetShiftDb,
+    };
 
 // 遅い平均に足すと音圧になる差 (dB) を返す。未計測なら 0。
 export const loudnessOffsetDb = (
-  _state: LoudnessOffsetState,
-  _config: LoudnessOffsetConfig = LOUDNESS_OFFSET_CONFIG,
-): number => 0;
+  state: LoudnessOffsetState,
+  config: LoudnessOffsetConfig = LOUDNESS_OFFSET_CONFIG,
+): number => (state === null ? 0 : Math.max(config.minOffsetDb, state.offsetDb));
