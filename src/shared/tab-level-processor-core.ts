@@ -27,10 +27,11 @@ import {
 import { dbToLinear, linearToDb, meanSquareToDb } from './level-math';
 import type { MeanSquareMeter } from './k-weighting';
 import {
-  applyPredictedOffsetShift,
+  loudnessOffsetBeforeRiseDb,
   loudnessOffsetDb,
   type LoudnessOffsetState,
-  predictLoudnessOffsetShift,
+  type PredictedOffsetShift,
+  shiftLoudnessOffset,
   stepLoudnessOffset,
 } from './loudness-offset';
 import { stepRiseHoldSec, stepTabActivity } from './mixer-activity';
@@ -405,9 +406,7 @@ export class TabChannelCore {
           this.switchAutoMakeup(command.autoMakeup);
         }
         this.manualMakeupGainDb = command.manualMakeupGainDb;
-        this.predictOffsetShift(command.curveShape, command.attackMs);
-        this.attackMs = command.attackMs;
-        this.setCurveShape(command.curveShape);
+        this.setCurveShapeAndAttack(command.curveShape, command.attackMs);
         break;
       }
       case 'reset-mixer': {
@@ -515,41 +514,76 @@ export class TabChannelCore {
   // Attack が遅いほど、大きい部分は圧縮される前に終わり、強弱が縮まないので、小さく見積もる
   private estimateOffsetReductionDb(
     inputLoudnessDb: number,
+    sourceOffsetDb: number,
     curveShape: CurveShapeParams,
     attackMs: number,
   ): number {
-    const loudPartInputDb = inputLoudnessDb + loudnessOffsetDb(this.sourceOffsetState);
     const gainAt = (inputDb: number): number => computeOutputDb(inputDb, curveShape) - inputDb;
     const compressedPartRatio = Math.max(0, 1 - attackMs / LOUD_PART_DURATION_MS);
-    return (gainAt(loudPartInputDb) - gainAt(inputLoudnessDb)) * compressedPartRatio;
+    return (gainAt(inputLoudnessDb + sourceOffsetDb) - gainAt(inputLoudnessDb)) * compressedPartRatio;
   }
 
-  // 設定を変える前に、音圧との差がどれだけ変わるかを予測して記録する。差に反映するのはカーブを変えたとき
-  // (setCurveShape)。Attack だけを変えたときも記録し、後でカーブを変えたときに、変える前との差を正しく求める
-  private predictOffsetShift(nextCurveShape: CurveShapeParams, nextAttackMs: number): void {
-    const { inputLoudnessDb } = this.loudnessState;
-    if (inputLoudnessDb === null) return;
-    this.loudnessOffsetState = predictLoudnessOffsetShift(
-      this.loudnessOffsetState,
-      this.estimateOffsetReductionDb(inputLoudnessDb, nextCurveShape, nextAttackMs)
-      - this.estimateOffsetReductionDb(inputLoudnessDb, this.curveShape, this.attackMs),
+  // 圧縮カーブと Attack を変えたときに、音圧との差がどれだけ変わるかを予測する。大きな音の途中では、大きくなる前の
+  // 音の分も、その音の音量と強弱から別に求める
+  private predictOffsetShift(
+    nextCurveShape: CurveShapeParams,
+    nextAttackMs: number,
+  ): PredictedOffsetShift {
+    const { inputLoudnessDb, levelsBeforeRise } = this.loudnessState;
+    const predictAt = (inputDb: number, sourceOffsetDb: number): number =>
+      this.estimateOffsetReductionDb(inputDb, sourceOffsetDb, nextCurveShape, nextAttackMs)
+      - this.estimateOffsetReductionDb(inputDb, sourceOffsetDb, this.curveShape, this.attackMs);
+    const currentDb =
+      inputLoudnessDb === null
+        ? 0
+        : predictAt(inputLoudnessDb, loudnessOffsetDb(this.sourceOffsetState));
+    const beforeRiseDb =
+      levelsBeforeRise === null
+        ? currentDb
+        : predictAt(
+          levelsBeforeRise.inputLoudnessDb,
+          loudnessOffsetBeforeRiseDb(this.sourceOffsetState),
+        );
+    return { currentDb, beforeRiseDb };
+  }
+
+  // 圧縮カーブと Attack を更新し、音圧との差が変わる分も反映する。
+  private setCurveShapeAndAttack(nextCurveShape: CurveShapeParams, nextAttackMs: number): void {
+    const offsetShift = this.predictOffsetShift(nextCurveShape, nextAttackMs);
+    const attackChanged = nextAttackMs !== this.attackMs;
+    const curveChanged =
+      nextCurveShape.threshold !== this.curveShape.threshold
+      || nextCurveShape.knee !== this.curveShape.knee
+      || nextCurveShape.ratio !== this.curveShape.ratio;
+    this.attackMs = nextAttackMs;
+    if (curveChanged) {
+      this.setCurveShape(nextCurveShape, offsetShift);
+    } else if (attackChanged) {
+      this.applyAttackChange(offsetShift);
+    }
+  }
+
+  // Attack だけを変えたときに、音圧との差が変わる分を差に反映し、自動補正で打ち消す。
+  private applyAttackChange(offsetShift: PredictedOffsetShift): void {
+    const { loudnessDb } = this.loudnessState;
+    if (loudnessDb === null) return;
+    const nextOffsetState = shiftLoudnessOffset(this.loudnessOffsetState, loudnessDb, offsetShift);
+    this.autoBalanceGainDb = compensateSettingChange(
+      this.autoBalanceGainDb,
+      loudnessOffsetDb(nextOffsetState) - loudnessOffsetDb(this.loudnessOffsetState),
+      this.neededAutoBalanceGainDb(),
+      autoGainUpperLimitDb(this.loudnessState),
     );
+    this.loudnessOffsetState = nextOffsetState;
   }
 
   // 圧縮カーブを更新し、圧縮後の音量が変わる分を、計測済みの音量・自動 Makeup・自動補正に反映する。
-  // カーブが同じなら (スライダーで Makeup だけを動かしたときなど) 何も変えない。
+  // カーブが変わったときだけ呼ぶ (setCurveShapeAndAttack)。
   // 変化は、平均の音量を静的カーブに当てた値に、変える前に計測した圧縮量の比 (measureCompressionScale) を掛けて
   // 見積もる。実際のコンプレッサーとは、強弱の大きい音で数 dB ずれることがある (Chrome での計測では最大 3.0 dB)。ずれは普段の時定数の遅い平均が追って消える
-  private setCurveShape(next: CurveShapeParams): void {
+  private setCurveShape(next: CurveShapeParams, offsetShift: PredictedOffsetShift): void {
     const previous = this.curveShape;
     this.curveShape = next;
-    if (
-      previous.threshold === next.threshold
-      && previous.knee === next.knee
-      && previous.ratio === next.ratio
-    ) {
-      return;
-    }
     this.compressorSettlingSec = computeCompressorSettlingSec(this.attackMs);
     if (this.isPlayingNow()) {
       this.gainBeforeCurveChange = this.lastAppliedGain;
@@ -593,13 +627,23 @@ export class TabChannelCore {
     const nextOffsetState =
       nextLoudnessState.loudnessDb === null
         ? null
-        : applyPredictedOffsetShift(this.loudnessOffsetState, nextLoudnessState.loudnessDb);
+        : shiftLoudnessOffset(
+          this.loudnessOffsetState,
+          nextLoudnessState.loudnessDb,
+          offsetShift,
+        );
+    // 自動補正が大きくなる前の音量に合っているときは、差も大きくなる前の値を使う
+    const matchingOffsetDb =
+      levels === this.loudnessState.levelsBeforeRise ? loudnessOffsetBeforeRiseDb : loudnessOffsetDb;
     const offsetShiftDb =
-      loudnessOffsetDb(nextOffsetState) - loudnessOffsetDb(this.loudnessOffsetState);
+      matchingOffsetDb(nextOffsetState) - matchingOffsetDb(this.loudnessOffsetState);
     this.autoBalanceGainDb = compensateSettingChange(
       this.autoBalanceGainDb,
       levelShiftDb + autoMakeupShiftDb + offsetShiftDb,
-      this.targetBeforeMakeupDb() - loudnessDb,
+      this.targetLevelDb
+      - this.autoMakeupState.gainDb
+      - matchingOffsetDb(this.loudnessOffsetState)
+      - loudnessDb,
       autoGainUpperLimitDb(this.loudnessState),
     );
     this.loudnessState = nextLoudnessState;

@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
-  applyPredictedOffsetShift,
   LOUDNESS_OFFSET_CONFIG,
+  loudnessOffsetBeforeRiseDb,
   loudnessOffsetDb,
   type LoudnessOffsetState,
-  predictLoudnessOffsetShift,
+  shiftLoudnessOffset,
   stepLoudnessOffset,
 } from './loudness-offset';
 import {
@@ -128,7 +128,7 @@ describe('stepLoudnessOffset と loudnessOffsetDb', () => {
     let state = measureFor(5, () => -26);
     for (let step = 1; step <= stepCount; step += 1) {
       const loudnessDb = -30 - (8 * step) / stepCount;
-      state = applyPredictedOffsetShift(state, loudnessDb);
+      state = shiftLoudnessOffset(state, loudnessDb, { currentDb: 0, beforeRiseDb: 0 });
       state = stepLoudnessOffset(state, loudnessDb + 4, playingAt(loudnessDb), BLOCK_SEC);
     }
     expect(loudnessOffsetDb(state)).toBeCloseTo(4, 6);
@@ -136,13 +136,13 @@ describe('stepLoudnessOffset と loudnessOffsetDb', () => {
 
   describe('コンプレッサーの設定を変えたときの予測', () => {
     const change = (state: LoudnessOffsetState, shiftDb: number): LoudnessOffsetState =>
-      applyPredictedOffsetShift(predictLoudnessOffsetShift(state, shiftDb), -30);
+      shiftLoudnessOffset(state, -30, { currentDb: shiftDb, beforeRiseDb: shiftDb });
 
     it('圧縮を強めたとき (負) だけ差に反映し、続きの計測にも引き継ぐ', () => {
       const measured = measureFor(5, () => -26);
       expect(change(null, -2)).toBeNull();
       expect(loudnessOffsetDb(change(measured, 3))).toBeCloseTo(4, 6);
-      const strengthened = applyPredictedOffsetShift(predictLoudnessOffsetShift(measured, -2), -38);
+      const strengthened = shiftLoudnessOffset(measured, -38, { currentDb: -2, beforeRiseDb: -2 });
       expect(loudnessOffsetDb(strengthened)).toBeCloseTo(2, 6);
       const continued = stepLoudnessOffset(strengthened, -36, playingAt(-38), BLOCK_SEC);
       expect(loudnessOffsetDb(continued)).toBeCloseTo(2, 6);
@@ -157,6 +157,14 @@ describe('stepLoudnessOffset と loudnessOffsetDb', () => {
     ])('変更の合計が 0 になれば (%o)、差は元の値に戻る', (shifts) => {
       const measured = measureFor(5, () => -26);
       expect(loudnessOffsetDb(shifts.reduce(change, measured))).toBeCloseTo(4, 6);
+    });
+
+    it('大きな音の途中で設定を変えたときは、今の差と大きくなる前の差に、それぞれの予測を反映する', () => {
+      const rising = playingAt(-15, { catchUpDirection: 'rising', levelsBeforeRise });
+      const loud = stepLoudnessOffset(measureFor(20, () => -28), -10, rising, BLOCK_SEC);
+      const shifted = shiftLoudnessOffset(loud, -20, { currentDb: -3, beforeRiseDb: -0.5 });
+      expect(loudnessOffsetDb(shifted)).toBeCloseTo(-1, 6);
+      expect(loudnessOffsetBeforeRiseDb(shifted)).toBeCloseTo(1.5, 6);
     });
 
     it('大きな音の途中で設定を変えて数秒後に元へ戻しても、大きな音が終わったら元の差に戻る', () => {
