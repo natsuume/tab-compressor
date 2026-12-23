@@ -9,6 +9,7 @@ import {
   MIXER_CONFIG,
   compensateSettingChange,
   shiftLoudnessForCurveChange,
+  stepAllocationGainDb,
   stepAutoBalanceGain,
   stepEffectiveOtherWeightSquare,
   stepTabLoudness,
@@ -912,9 +913,27 @@ describe('stepAutoBalanceGain', () => {
     expect(MIXER_CONFIG.autoGainRiseDbPerSec).toBe(1);
   });
 
-  it('目標の補正 (目標の音量 - 音量) が今の補正以下なら、すぐに目標の補正にする', () => {
-    expect(stepAutoBalanceGain(soundingInput({ gainDb: 3 }))).toBe(-4);
+  it('下げる速さの上限は 1 秒あたり 3 dB', () => {
+    expect(MIXER_CONFIG.autoGainFallDbPerSec).toBe(3);
+  });
+
+  it('目標の補正 (目標の音量 - 音量) が今の補正より小さければ、1 秒あたり上限の速さまでしか下げない', () => {
+    // 目標の補正は -24 - (-20) = -4 dB
+    expect(stepAutoBalanceGain(soundingInput({ gainDb: 3 }))).toBeCloseTo(3 - 3 * TICK_SEC, 9);
+    expect(stepAutoBalanceGain(soundingInput({ gainDb: 3, dtSec: 1 }))).toBeCloseTo(0, 9);
+  });
+
+  it('下げる途中で目標の補正に届いたら、目標の補正で止める (追い越さない)', () => {
+    expect(stepAutoBalanceGain(soundingInput({ gainDb: -3, dtSec: 1 }))).toBe(-4);
     expect(stepAutoBalanceGain(soundingInput({ gainDb: -4 }))).toBe(-4);
+  });
+
+  it('鳴り始めの音量合わせの間は、すぐに目標の補正まで下げる。上げる速さは変えない', () => {
+    expect(stepAutoBalanceGain(soundingInput({ gainDb: 3, aligning: true }))).toBe(-4);
+    expect(stepAutoBalanceGain(soundingInput({ loudnessDb: -30, aligning: true }))).toBeCloseTo(
+      riseDbPerTick,
+      9,
+    );
   });
 
   it('目標の補正が今の補正より大きければ、1 秒あたり上限の速さまでしか上げない', () => {
@@ -1430,6 +1449,17 @@ describe('音源が静かになった後の大きな音と自動補正 (stepTabL
     // 2 回目の悲鳴の後は、1 秒以内に悲鳴の前の補正の 1 dB 以内に戻る
     const beforeSecondDb = gainAt(secondScreamSec);
     expect(Math.abs(gainAt(secondScreamSec + 2) - beforeSecondDb)).toBeLessThan(1);
+  });
+});
+
+describe('stepAllocationGainDb', () => {
+  it('配分を下げる向きには、1 秒あたり 2 dB までしか下げず、目標は追い越さない', () => {
+    expect(stepAllocationGainDb(0, -3, 0.5)).toBeCloseTo(-1, 9);
+    expect(stepAllocationGainDb(-2.5, -3, 0.5)).toBe(-3);
+  });
+
+  it('配分を上げる向きには、そのまま目標にする', () => {
+    expect(stepAllocationGainDb(-3, -1, TICK_SEC)).toBe(-1);
   });
 });
 

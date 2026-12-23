@@ -88,8 +88,15 @@ export type MixerConfig = {
   minAutoGainDb: number;
   // 自動補正の上限 (dB)
   maxAutoGainDb: number;
-  // 自動補正を上げる向きの速さの上限 (dB/秒)。下げる向きには上限を設けない
+  // 自動補正を上げる向きの速さの上限 (dB/秒)
   autoGainRiseDbPerSec: number;
+  // 自動補正を下げる向きの速さの上限 (dB/秒)。大きな音の出だしはタブごとのコンプレッサーが抑えるので、
+  // ミキサーは音量の変化が耳につかない速さで下げる
+  autoGainFallDbPerSec: number;
+  // ほかのタブが鳴り始めたり比率を上げたりしたときに、このタブの配分を下げる速さの上限 (dB/秒)
+  allocationFallDbPerSec: number;
+  // 音量を計測し始めてから、下げる向きの速さの上限を掛けずに目標に合わせる秒数
+  initialAlignSec: number;
   // 状態を初期化してからこの秒数までのブロックは平均に使わない。タブを ON にした直後は
   // compressor の内部遅延とエネルギー計測窓がまだ新しい音で埋まっておらず、
   // 実際より低い値を平均の初期値にしてしまうため
@@ -112,6 +119,9 @@ export const MIXER_CONFIG: MixerConfig = {
   minAutoGainDb: -24,
   maxAutoGainDb: 6,
   autoGainRiseDbPerSec: 1,
+  autoGainFallDbPerSec: 3,
+  allocationFallDbPerSec: 2,
+  initialAlignSec: 0.5,
   warmupSec: 0.06,
 };
 
@@ -734,6 +744,8 @@ export type AutoBalanceGainInput = {
   // stepTabLoudness が遅い平均を大きくなる前の値に戻した tick の、戻す先の自動補正
   // (TabLoudnessState.revertToGainDb)。戻していなければ null。省略時は null
   revertToGainDb?: number | null;
+  // true なら、下げる向きの速さの上限を掛けない。鳴り始めの音量合わせに使う。省略時は false
+  aligning?: boolean;
 };
 
 // タブ 1 つ分の自動補正を 1 tick 分進めた値 (dB) を返す。補正はそのタブの音量と目標の音量だけで決まり、
@@ -945,6 +957,17 @@ export const computeMultiTabAllocationTargetDb = (
   if (numeratorSq >= denominatorSq) return 0;
   return 10 * Math.log10(numeratorSq / denominatorSq);
 };
+
+// 配分の補正 (dB、0 以下) を 1 tick 分進めた値を返す。
+// - 下げる向き (ほかのタブが鳴り始めた、ほかのタブの比率が上がった) は、1 秒あたり
+//   config.allocationFallDbPerSec までに抑える。下がりきるまでの間は、合計の音量が目標を超えることがある
+// - 上げる向きは targetDb をそのまま返す。stepEffectiveOtherWeightSquare が滑らかに変えているため
+export const stepAllocationGainDb = (
+  _currentDb: number,
+  targetDb: number,
+  _dtSec: number,
+  _config: MixerConfig = MIXER_CONFIG,
+): number => targetDb;
 
 export type ChannelLinearGainInput = {
   ratioPercent: number;

@@ -1143,3 +1143,83 @@ describe('TabChannelCore: 再生中にコンプレッサーの設定を変えた
     expect(lastSnapshot?.mixerAutoDb).toBeLessThan(-3);
   });
 });
+
+describe('TabChannelCore: ミキサーのゲインを滑らかに変える', () => {
+  // スナップショット (約 30 Hz) のミキサーのゲインが、0.1 秒の間に変わる量の最大 (dB)
+  const maxChangePer100Ms = (snapshots: readonly TabChannelWorkletSnapshot[]): number => {
+    const gains = snapshots.map((snapshot) => snapshot.mixerAutoDb ?? Number.NaN);
+    return Math.max(...gains.slice(3).map((gainDb, index) => Math.abs(gainDb - (gains[index] ?? Number.NaN))));
+  };
+  const lastGainDb = (snapshots: readonly TabChannelWorkletSnapshot[]): number =>
+    snapshots.at(-1)?.mixerAutoDb ?? Number.NaN;
+
+  it('1 秒の悲鳴 (+20 dB) では、下げる向きも戻す向きも 0.1 秒に 0.35 dB までで、合計 4 dB までしか動かない', () => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions());
+    const before = lastGainDb(feedChannelSeconds(core, 8, -24).snapshots);
+    const { snapshots: during } = feedChannelSeconds(core, 1, -4);
+    const { snapshots: after } = feedChannelSeconds(core, 6, -24);
+    const all = [...during, ...after];
+    expect(maxChangePer100Ms(all)).toBeLessThan(0.35);
+    expect(Math.min(...all.map((snapshot) => snapshot.mixerAutoDb ?? Number.NaN))).toBeGreaterThan(before - 4);
+    expect(Math.abs(lastGainDb(after) - before)).toBeLessThan(0.5);
+  });
+
+  it('音源が 15 dB 大きくなったまま続くと、0.1 秒に 0.35 dB までの速さで下げ、6.5 秒後には目標の 1 dB 以内になる', () => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions());
+    feedChannelSeconds(core, 8, -24);
+    const { snapshots, lastOutput } = feedChannelSeconds(core, 6.5, -9);
+    expect(maxChangePer100Ms(snapshots)).toBeLessThan(0.35);
+    expect(Math.abs(outputLevelDb(lastOutput) - -24)).toBeLessThan(1);
+  });
+
+  it('鳴り始めは、0.2 秒後に目標の 1 dB 以内に合わせる', () => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions());
+    feedChannelSeconds(core, 1, -100);
+    const { lastOutput } = feedChannelSeconds(core, 0.2, -10);
+    expect(Math.abs(outputLevelDb(lastOutput) - -24)).toBeLessThan(1);
+  });
+
+  it('1 分以上の無音の後に大きい音で再開したときも、0.2 秒後に目標の 1 dB 以内に合わせる', () => {
+    const core = new TabChannelCore(SAMPLE_RATE, createChannelOptions());
+    feedChannelSeconds(core, 5, -24);
+    feedChannelSeconds(core, 61, -100);
+    const { lastOutput } = feedChannelSeconds(core, 0.2, -10);
+    expect(Math.abs(outputLevelDb(lastOutput) - -24)).toBeLessThan(1);
+  });
+
+  it('ほかのタブが鳴り始めたら、0.1 秒に 0.25 dB までの速さで配分を下げ、2 秒後には 3 dB 下がる', () => {
+    const group = new MixerChannelGroup();
+    const playing = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ tabId: 1 }), group);
+    const starting = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ tabId: 2 }), group);
+    const before = lastGainDb(feedChannelSeconds(playing, 5, -24).snapshots);
+    const snapshots: TabChannelWorkletSnapshot[] = [];
+    for (let q = 0; q < Math.round((2 * SAMPLE_RATE) / QUANTUM); q += 1) {
+      const input = makeConstantStereo(dbToLinear(-24));
+      starting.processQuantum(input, input, makeOutputStereo());
+      const snapshot = playing.processQuantum(input, input, makeOutputStereo());
+      if (snapshot !== null) snapshots.push(snapshot);
+    }
+    expect(maxChangePer100Ms(snapshots)).toBeLessThan(0.25);
+    expect(lastGainDb(snapshots)).toBeCloseTo(before - 10 * Math.log10(2), 1);
+  });
+
+  it('自分の比率を変えたときは、配分をすぐに変える', () => {
+    const group = new MixerChannelGroup();
+    const own = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ tabId: 1, ratioPercent: 100 }), group);
+    const other = new TabChannelCore(SAMPLE_RATE, createChannelOptions({ tabId: 2 }), group);
+    const feedBoth = (seconds: number): TabChannelWorkletSnapshot[] => {
+      const snapshots: TabChannelWorkletSnapshot[] = [];
+      for (let q = 0; q < Math.round((seconds * SAMPLE_RATE) / QUANTUM); q += 1) {
+        const input = makeConstantStereo(dbToLinear(-24));
+        other.processQuantum(input, input, makeOutputStereo());
+        const snapshot = own.processQuantum(input, input, makeOutputStereo());
+        if (snapshot !== null) snapshots.push(snapshot);
+      }
+      return snapshots;
+    };
+    // 100% (重み 2) と 50% (重み 1) では、自分の配分は 10 log10(4 / 5) = -0.97 dB
+    expect(lastGainDb(feedBoth(5))).toBeCloseTo(10 * Math.log10(4 / 5), 1);
+    own.handleCommand({ type: 'set-ratio', ratioPercent: 50 });
+    expect(lastGainDb(feedBoth(0.05))).toBeCloseTo(-10 * Math.log10(2), 1);
+  });
+});
